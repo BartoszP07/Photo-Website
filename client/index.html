@@ -15,7 +15,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Photos">
     <link rel="stylesheet" href="css/tokens.css?v=3">
-    <link rel="stylesheet" href="css/style.css?v=9">
+    <link rel="stylesheet" href="css/style.css?v=10">
 </head>
 <body>
     <header class="site-header">
@@ -26,18 +26,15 @@
                     <h1>Photos</h1>
                 </div>
                 <div class="header-actions">
-                    <span id="album-count" class="album-count" aria-live="polite"></span>
-                    <button id="select-mode-btn" class="download-album-btn" type="button" aria-pressed="false" hidden>Select</button>
-                    <a id="download-album-btn" class="download-album-btn" href="#" download hidden aria-label="Download full-size album">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                            <polyline points="7 10 12 15 17 10" />
-                            <line x1="12" y1="15" x2="12" y2="3" />
-                        </svg>
-                        <span>Download album</span>
-                    </a>
                     <button id="open-upload-btn" class="upload-trigger-btn" type="button">+ Upload</button>
-                    <button id="logout-btn" class="download-album-btn" type="button">Log out</button>
+                    <button id="logout-btn" class="download-album-btn logout-btn" type="button" aria-label="Log out" title="Log out">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                            <polyline points="16 17 21 12 16 7" />
+                            <line x1="21" y1="12" x2="9" y2="12" />
+                        </svg>
+                        <span class="btn-label">Log out</span>
+                    </button>
                 </div>
             </div>
             <nav id="album-navigation-div" class="album-nav" aria-label="Albums"></nav>
@@ -45,6 +42,20 @@
     </header>
 
     <main class="gallery-main">
+        <div class="album-toolbar">
+            <span id="album-count" class="album-count" aria-live="polite"></span>
+            <div class="album-toolbar-actions">
+                <button id="select-mode-btn" class="download-album-btn" type="button" aria-pressed="false" hidden>Select</button>
+                <a id="download-album-btn" class="download-album-btn download-icon-mobile" href="#" download hidden aria-label="Download full-size album" title="Download full-size album">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline points="7 10 12 15 17 10" />
+                        <line x1="12" y1="15" x2="12" y2="3" />
+                    </svg>
+                    <span class="btn-label">Download album</span>
+                </a>
+            </div>
+        </div>
         <div id="gallery-status" class="gallery-status" role="status" aria-live="polite" hidden></div>
         <div id="selection-bar" class="selection-bar" hidden>
             <span id="selection-count" class="selection-count" aria-live="polite">0 selected</span>

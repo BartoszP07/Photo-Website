@@ -33,17 +33,46 @@ body.lightbox-open {
 
 .brand-row {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     justify-content: space-between;
-    gap: var(--space-2) var(--space-4);
+    gap: var(--space-3);
 }
 
 .header-actions {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    gap: var(--space-2) var(--space-3);
+    gap: var(--space-2);
+    flex-shrink: 0;
+}
+
+.logout-btn .btn-label,
+.download-icon-mobile .btn-label {
+    display: none;
+}
+
+.logout-btn,
+.download-icon-mobile {
+    min-width: 38px;
+    justify-content: center;
+    padding: 0 var(--space-2);
+}
+
+.album-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+    min-height: 38px;
+}
+
+.album-toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-shrink: 0;
 }
 
 .download-album-btn {
@@ -207,7 +236,7 @@ h1 {
     width: 100%;
     max-width: 1440px;
     margin: 0 auto;
-    padding: var(--space-6) max(var(--space-4), env(safe-area-inset-right))
+    padding: var(--space-4) max(var(--space-4), env(safe-area-inset-right))
              var(--space-12) max(var(--space-4), env(safe-area-inset-left));
 }
 
@@ -1049,6 +1078,16 @@ body.has-selection-bar .gallery-main {
 
 /* Responsive Breakpoints */
 @media (min-width: 640px) {
+    .logout-btn .btn-label,
+    .download-icon-mobile .btn-label {
+        display: inline;
+    }
+
+    .logout-btn,
+    .download-icon-mobile {
+        padding: 0 var(--space-3);
+    }
+
     .photo-grid {
         grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
         gap: var(--space-3);
