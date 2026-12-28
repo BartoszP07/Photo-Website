@@ -4,11 +4,16 @@ const session = require("express-session");
 const crypto = require("crypto");
 const path = require("path");
 const os = require("os");
+const fsSync = require("fs");
 const fs = require("fs/promises");
+const { execFile } = require("child_process");
+const { promisify } = require("util");
 const cors = require("cors");
 const sharp = require("sharp");
 const multer = require("multer");
 const { ZipArchive } = require("archiver");
+
+const execFileAsync = promisify(execFile);
 
 // Make express app
 const app = express();
@@ -39,21 +44,28 @@ app.use(session({
 }));
 app.use("/imgs", requireAuth, express.static(IMGS_DIR));
 
-// Dictionary for all images
+// Dictionary for all media
 let images = {};
 let albums = [];
 const imageVersions = new Map();
+const videoDurations = new Map();
+let ffmpegMissingLogged = false;
+let ffprobeMissingLogged = false;
 
 // Specify valid files (lowercase extensions)
 const valid_img_files = [".jpg", ".jpeg", ".png"];
 const valid_vid_files = [".mp4", ".mov"];
 const valid_media_files = [...valid_img_files, ...valid_vid_files];
+const VIDEO_MIME_TYPES = {
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime"
+};
 
 // Multer temp upload config (streams to OS temp dir to avoid buffering large files in RAM)
 const upload = multer({
     dest: os.tmpdir(),
     limits: {
-        fileSize: 100 * 1024 * 1024, // 100 MB per file
+        fileSize: 500 * 1024 * 1024, // 500 MB per file
         files: 50
     }
 });
@@ -75,6 +87,105 @@ function safeEqual(a, b) {
 function isValidExtension(filename, allowedExts) {
     const ext = path.extname(filename).toLowerCase();
     return allowedExts.includes(ext);
+}
+
+function isVideoFile(filename) {
+    return isValidExtension(filename, valid_vid_files);
+}
+
+function getVideoMimeType(filename) {
+    return VIDEO_MIME_TYPES[path.extname(filename).toLowerCase()] || "application/octet-stream";
+}
+
+async function getVideoDuration(album, filename, filePath, mtimeMs) {
+    const cacheKey = `${album}/${filename}:${Math.trunc(mtimeMs)}`;
+    if (videoDurations.has(cacheKey)) {
+        return videoDurations.get(cacheKey);
+    }
+
+    try {
+        const { stdout } = await execFileAsync(
+            "ffprobe",
+            [
+                "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                filePath
+            ],
+            { timeout: 5000 }
+        );
+        const parsed = Number.parseFloat(String(stdout).trim());
+        const duration = Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+        videoDurations.set(cacheKey, duration);
+        return duration;
+    } catch (error) {
+        if (error && error.code === "ENOENT") {
+            if (!ffprobeMissingLogged) {
+                console.warn("ffprobe not found in PATH; video durations will be omitted.");
+                ffprobeMissingLogged = true;
+            }
+        } else {
+            console.error(`ffprobe error for ${filename}:`, error.message || error);
+        }
+        videoDurations.set(cacheKey, null);
+        return null;
+    }
+}
+
+function invalidateVideoDuration(album, filename) {
+    const prefix = `${album}/${filename}:`;
+    for (const key of videoDurations.keys()) {
+        if (key.startsWith(prefix)) {
+            videoDurations.delete(key);
+        }
+    }
+}
+
+async function extractVideoFrame(filePath, seekSeconds) {
+    const { stdout } = await execFileAsync(
+        "ffmpeg",
+        [
+            "-v", "error",
+            "-ss", String(seekSeconds),
+            "-i", filePath,
+            "-frames:v", "1",
+            "-vf", "scale=500:-2",
+            "-q:v", "4",
+            "-f", "image2pipe",
+            "-vcodec", "mjpeg",
+            "pipe:1"
+        ],
+        {
+            encoding: "buffer",
+            maxBuffer: 10 * 1024 * 1024,
+            timeout: 15000
+        }
+    );
+    return Buffer.isBuffer(stdout) && stdout.length > 0 ? stdout : null;
+}
+
+async function generateVideoThumbnail(filePath) {
+    try {
+        const frame = await extractVideoFrame(filePath, 1);
+        if (frame) return frame;
+    } catch (error) {
+        if (error && error.code === "ENOENT") {
+            if (!ffmpegMissingLogged) {
+                console.warn("ffmpeg not found in PATH; video thumbnails are unavailable.");
+                ffmpegMissingLogged = true;
+            }
+            return null;
+        }
+    }
+
+    try {
+        return await extractVideoFrame(filePath, 0);
+    } catch (error) {
+        if (error && error.code !== "ENOENT") {
+            console.error(`ffmpeg thumbnail error for ${path.basename(filePath)}:`, error.message || error);
+        }
+        return null;
+    }
 }
 
 function sanitizeAlbumName(rawName) {
@@ -229,7 +340,7 @@ async function LoadImages() {
                 const all_files = await fs.readdir(new_path);
 
                 for (const file of all_files) {
-                    if (isValidExtension(file, valid_img_files)) {
+                    if (isValidExtension(file, valid_media_files)) {
                         folder_imgs.push(`imgs/${item}/${file}`);
                     }
                 }
@@ -289,36 +400,144 @@ app.get("/api/get-single-image", requireAuth, async function (request, response)
     }
 });
 
-// Download a single original full-sized image
+// Stream a video with HTTP Range (206 Partial Content) support for desktop & iOS Safari
+app.get("/api/video", requireAuth, async function (request, response) {
+    try {
+        const album = sanitizeAlbumName(request.query.album_name);
+        const idx = Number.parseInt(request.query.img_idx, 10);
+
+        if (!album || !images[album] || Number.isNaN(idx) || idx < 0 || idx >= images[album].length) {
+            return response.status(404).send("Video not found");
+        }
+
+        const filename = images[album][idx].split("/").pop();
+        const filePath = resolveInsideImgs(album, filename);
+        if (!filePath || !isVideoFile(filePath)) {
+            return response.status(400).send("Not a valid video type");
+        }
+
+        const stats = await fs.stat(filePath);
+        if (!stats.isFile()) {
+            return response.status(404).send("Video not found");
+        }
+
+        const fileSize = stats.size;
+        const mimeType = getVideoMimeType(filename);
+        const rangeHeader = request.headers.range;
+
+        response.setHeader("Accept-Ranges", "bytes");
+        response.setHeader("Cache-Control", "private, max-age=3600");
+
+        if (rangeHeader) {
+            const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+            if (!match || (match[1] === "" && match[2] === "")) {
+                response.setHeader("Content-Range", `bytes */${fileSize}`);
+                return response.status(416).end();
+            }
+
+            let start;
+            let end;
+            if (match[1] === "") {
+                const suffixLength = Number.parseInt(match[2], 10);
+                if (Number.isNaN(suffixLength) || suffixLength <= 0) {
+                    response.setHeader("Content-Range", `bytes */${fileSize}`);
+                    return response.status(416).end();
+                }
+                start = Math.max(0, fileSize - suffixLength);
+                end = fileSize - 1;
+            } else {
+                start = Number.parseInt(match[1], 10);
+                end = match[2] ? Math.min(Number.parseInt(match[2], 10), fileSize - 1) : fileSize - 1;
+            }
+
+            if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start >= fileSize || start > end) {
+                response.setHeader("Content-Range", `bytes */${fileSize}`);
+                return response.status(416).end();
+            }
+
+            const chunkSize = end - start + 1;
+            response.status(206);
+            response.setHeader("Content-Range", `bytes ${start}-${end}/${fileSize}`);
+            response.setHeader("Content-Length", String(chunkSize));
+            response.setHeader("Content-Type", mimeType);
+
+            if (request.method === "HEAD") {
+                return response.end();
+            }
+
+            const stream = fsSync.createReadStream(filePath, { start, end });
+            response.on("close", () => stream.destroy());
+            stream.on("error", (err) => {
+                console.error("Video range stream error:", err);
+                if (!response.headersSent) {
+                    response.status(500).send("Could not stream video");
+                } else {
+                    response.destroy(err);
+                }
+            });
+            return stream.pipe(response);
+        }
+
+        response.status(200);
+        response.setHeader("Content-Length", String(fileSize));
+        response.setHeader("Content-Type", mimeType);
+
+        if (request.method === "HEAD") {
+            return response.end();
+        }
+
+        const stream = fsSync.createReadStream(filePath);
+        response.on("close", () => stream.destroy());
+        stream.on("error", (err) => {
+            console.error("Video stream error:", err);
+            if (!response.headersSent) {
+                response.status(500).send("Could not stream video");
+            } else {
+                response.destroy(err);
+            }
+        });
+        return stream.pipe(response);
+    } catch (error) {
+        if (error && error.code === "ENOENT") {
+            return response.status(404).send("Video not found");
+        }
+        console.error("Video endpoint error:", error);
+        if (!response.headersSent) {
+            return response.status(500).send("Could not load video");
+        }
+    }
+});
+
+// Download a single original full-sized image or video
 app.get("/api/download-image", requireAuth, async function (request, response) {
     try {
         const album = sanitizeAlbumName(request.query.album_name);
         const idx = Number.parseInt(request.query.img_idx, 10);
 
         if (!album || !images[album] || Number.isNaN(idx) || idx < 0 || idx >= images[album].length) {
-            return response.status(404).send("Image not found");
+            return response.status(404).send("Media not found");
         }
 
         const filename = images[album][idx].split("/").pop();
         const filePath = resolveInsideImgs(album, filename);
-        if (!filePath || !isValidExtension(filePath, valid_img_files)) {
-            return response.status(400).send("Invalid image path");
+        if (!filePath || !isValidExtension(filePath, valid_media_files)) {
+            return response.status(400).send("Invalid media path");
         }
 
         await fs.access(filePath);
         response.setHeader("Cache-Control", "no-store");
         return response.download(filePath, filename, (err) => {
             if (err && !response.headersSent) {
-                response.status(500).send("Could not download image");
+                response.status(500).send("Could not download file");
             }
         });
     } catch (error) {
-        console.error("Download image error:", error);
-        return response.status(404).send("Image not found");
+        console.error("Download media error:", error);
+        return response.status(404).send("Media not found");
     }
 });
 
-// Stream an entire album of original full-sized images as a ZIP archive
+// Stream an entire album of original full-sized images and videos as a ZIP archive
 app.get("/api/download-album", requireAuth, async function (request, response) {
     const album = sanitizeAlbumName(request.query.album_name);
 
@@ -330,13 +549,13 @@ app.get("/api/download-album", requireAuth, async function (request, response) {
     for (const imgUrl of images[album]) {
         const filename = imgUrl.split("/").pop();
         const filePath = resolveInsideImgs(album, filename);
-        if (filePath && isValidExtension(filePath, valid_img_files)) {
+        if (filePath && isValidExtension(filePath, valid_media_files)) {
             filesToZip.push({ filePath, filename });
         }
     }
 
     if (filesToZip.length === 0) {
-        return response.status(404).send("No downloadable images in album");
+        return response.status(404).send("No downloadable media in album");
     }
 
     response.setHeader("Cache-Control", "no-store");
@@ -382,8 +601,8 @@ app.get("/api/download-album", requireAuth, async function (request, response) {
     }
 });
 
-// Get thumbnail URLs for a slice of an album
-app.get("/api/get-thumbnails", requireAuth, function (request, response) {
+// Get thumbnail metadata for a slice of an album
+app.get("/api/get-thumbnails", requireAuth, async function (request, response) {
     const start_idx = parseInt(request.query.start_idx, 10) || 0;
     const end_idx = parseInt(request.query.end_idx, 10) || 10;
     const album = request.query.album_name;
@@ -393,33 +612,56 @@ app.get("/api/get-thumbnails", requireAuth, function (request, response) {
     }
 
     const chunk = images[album].slice(start_idx, end_idx);
-    const thumbnail_urls = chunk.map((img) => {
-        const filename = img.split("/").pop();
-        const version = imageVersions.get(`${album}/${filename}`);
-        const query = version ? `?v=${version}` : "";
-        return `/api/thumbnail/${encodeURIComponent(album)}/${encodeURIComponent(filename)}${query}`;
-    });
-    response.status(200).json(thumbnail_urls);
+    const items = await Promise.all(
+        chunk.map(async (mediaRelPath) => {
+            const filename = mediaRelPath.split("/").pop();
+            const version = imageVersions.get(`${album}/${filename}`);
+            const query = version ? `?v=${version}` : "";
+            const url = `/api/thumbnail/${encodeURIComponent(album)}/${encodeURIComponent(filename)}${query}`;
+            const isVideo = isVideoFile(filename);
+            let duration = null;
+
+            if (isVideo) {
+                const filePath = resolveInsideImgs(album, filename);
+                if (filePath) {
+                    try {
+                        const stats = await fs.stat(filePath);
+                        duration = await getVideoDuration(album, filename, filePath, stats.mtimeMs);
+                    } catch {
+                        duration = null;
+                    }
+                }
+            }
+
+            return {
+                url,
+                type: isVideo ? "video" : "image",
+                duration
+            };
+        })
+    );
+
+    response.status(200).json(items);
 });
 
-// Resize and serve a single thumbnail
+// Resize and serve a single image or video poster thumbnail
 app.get("/api/thumbnail/:album/:filename", requireAuth, async function (request, response) {
     const album = request.params.album;
     const filename = request.params.filename;
-    const image_path = resolveInsideImgs(album, filename);
+    const media_path = resolveInsideImgs(album, filename);
 
-    if (!image_path) {
+    if (!media_path) {
         return response.status(400).send("Invalid path");
     }
 
-    if (!isValidExtension(filename, valid_img_files)) {
-        return response.status(400).send("Not a valid image type");
+    if (!isValidExtension(filename, valid_media_files)) {
+        return response.status(400).send("Not a valid media type");
     }
 
     try {
-        const stats = await fs.stat(image_path);
+        const stats = await fs.stat(media_path);
         if (!stats.isFile()) {
-            return response.status(404).send("Image not found");
+            return response.status(404).send("Media not found");
         }
 
         const version = imageVersions.get(`${album}/${filename}`) || 0;
@@ -438,32 +680,41 @@ app.get("/api/thumbnail/:album/:filename", requireAuth, async function (request,
             // Cache miss; generate below
         }
 
-        const buffer = await sharp(image_path)
-            .rotate()
-            .resize({
-                width: 500,
-                withoutEnlargement: false
-            })
-            .jpeg({ quality: 70 })
-            .toBuffer();
+        let buffer;
+        if (isVideoFile(filename)) {
+            buffer = await generateVideoThumbnail(media_path);
+            if (!buffer) {
+                response.setHeader("Cache-Control", "no-store");
+                return response.status(503).send("Video thumbnail unavailable");
+            }
+        } else {
+            buffer = await sharp(media_path)
+                .rotate()
+                .resize({
+                    width: 500,
+                    withoutEnlargement: false
+                })
+                .jpeg({ quality: 70 })
+                .toBuffer();
+        }
 
         await writeThumbnailCache(cachePath, buffer);
         return response.send(buffer);
     } catch (error) {
         if (error && error.code === "ENOENT") {
-            return response.status(404).send("Image not found");
+            return response.status(404).send("Media not found");
         }
         console.error("Thumbnail error:", error);
         return response.status(500).send("Could not generate thumbnail");
     }
 });
 
-// Upload one or more photos into an existing or new album
+// Upload one or more photos/videos into an existing or new album
 app.post("/api/upload", requireAuth, function (request, response) {
     upload.array("photos", 50)(request, response, async function (err) {
         if (err) {
             const msg = err.code === "LIMIT_FILE_SIZE"
-                ? "A file exceeded the 100 MB size limit."
+                ? "A file exceeded the 500 MB size limit."
                 : err.code === "LIMIT_FILE_COUNT"
                     ? "You can upload up to 50 files at once."
                     : err.message || "Upload failed.";
@@ -482,7 +733,7 @@ app.post("/api/upload", requireAuth, function (request, response) {
             }
 
             if (files.length === 0) {
-                return response.status(400).json({ message: "Select at least one photo to upload." });
+                return response.status(400).json({ message: "Select at least one photo or video to upload." });
             }
 
             const albumDir = resolveInsideImgs(targetAlbum);
@@ -497,7 +748,7 @@ app.post("/api/upload", requireAuth, function (request, response) {
 
             for (const file of files) {
                 const safeName = sanitizeFilename(file.originalname);
-                if (!safeName || !isValidExtension(safeName, valid_img_files)) {
+                if (!safeName || !isValidExtension(safeName, valid_media_files)) {
                     skipped.push(file.originalname);
                     continue;
                 }
@@ -511,7 +762,7 @@ app.post("/api/upload", requireAuth, function (request, response) {
 
             if (uploaded.length === 0) {
                 return response.status(400).json({
-                    message: "No supported image files (.jpg, .jpeg, .png) were uploaded.",
+                    message: "No supported media files (.jpg, .jpeg, .png, .mp4, .mov) were uploaded.",
                     skipped
                 });
             }
@@ -556,7 +807,13 @@ app.post("/api/rotate-image", requireAuth, async function (request, response) {
         const filename = image_url.split("/").pop();
         const filePath = resolveInsideImgs(album, filename);
 
-        if (!filePath || !isValidExtension(filePath, valid_img_files)) {
+        if (!filePath) {
+            return response.status(400).json({ message: "Invalid image path." });
+        }
+        if (isVideoFile(filePath)) {
+            return response.status(400).json({ message: "Videos cannot be rotated." });
+        }
+        if (!isValidExtension(filePath, valid_img_files)) {
             return response.status(400).json({ message: "Invalid image path." });
         }
 
@@ -622,6 +879,7 @@ app.delete("/api/delete-image", requireAuth, async function (request, response) 
 
         await fs.unlink(filePath);
         imageVersions.delete(`${album}/${filename}`);
+        invalidateVideoDuration(album, filename);
         await invalidateThumbnailCache(album, filename);
         images = await LoadImages();
 

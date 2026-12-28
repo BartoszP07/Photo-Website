@@ -20,6 +20,9 @@ const lightboxCounterEl = document.getElementById("lightbox-counter");
 const lightboxLoader = document.getElementById("lightbox-loader");
 const bigImg = document.getElementById("big-image");
 const bigVid = document.getElementById("big-video");
+const videoErrorEl = document.getElementById("video-error");
+const videoErrorMessageEl = document.getElementById("video-error-message");
+const videoErrorDownloadEl = document.getElementById("video-error-download");
 const prevImgBtn = document.getElementById("prev-btn");
 const nextImgBtn = document.getElementById("next-btn");
 const backBtn = document.getElementById("back-btn");
@@ -48,6 +51,7 @@ const uploadSubmitBtn = document.getElementById("upload-submit-btn");
 
 // Delete confirmation modal elements
 const deleteModal = document.getElementById("delete-modal");
+const deleteModalTitleEl = document.getElementById("delete-modal-title");
 const deleteCloseBtn = document.getElementById("delete-close-btn");
 const deleteCancelBtn = document.getElementById("delete-cancel-btn");
 const deleteForm = document.getElementById("delete-form");
@@ -66,18 +70,66 @@ let currentGlobalIndex = 0;
 let lastFocusedThumb = null;
 let selectedUploadFiles = [];
 let isRotating = false;
-
-function hasExtension(src, extensions) {
-    const lower = src.toLowerCase();
-    return extensions.some((ext) => lower.endsWith(ext) || lower.includes(`${ext}?`));
-}
+let mediaMetaByIndex = new Map();
+let lightboxLoadToken = 0;
 
 function getImageDownloadUrl(album, idx) {
     return `/api/download-image?album_name=${encodeURIComponent(album)}&img_idx=${idx}`;
 }
 
+function getVideoStreamUrl(album, idx) {
+    return `/api/video?album_name=${encodeURIComponent(album)}&img_idx=${idx}`;
+}
+
 function getAlbumDownloadUrl(album) {
     return `/api/download-album?album_name=${encodeURIComponent(album)}`;
+}
+
+function formatDuration(seconds) {
+    if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) {
+        return "";
+    }
+    const totalSeconds = Math.round(seconds);
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const secs = totalSeconds % 60;
+    if (hours > 0) {
+        return `${hours}:${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    }
+    return `${minutes}:${String(secs).padStart(2, "0")}`;
+}
+
+function normalizeThumbItem(raw) {
+    if (typeof raw === "string") {
+        const lower = raw.toLowerCase();
+        const isVideo = VALID_VID_EXTS.some((ext) => lower.endsWith(ext) || lower.includes(`${ext}?`));
+        return { url: raw, type: isVideo ? "video" : "image", duration: null };
+    }
+    return {
+        url: raw.url,
+        type: raw.type === "video" ? "video" : "image",
+        duration: typeof raw.duration === "number" ? raw.duration : null
+    };
+}
+
+function isCurrentMediaVideo() {
+    const meta = mediaMetaByIndex.get(currentGlobalIndex);
+    return Boolean(meta && meta.type === "video");
+}
+
+function createPlayIconSvg() {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("width", "22");
+    svg.setAttribute("height", "22");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "currentColor");
+    svg.setAttribute("aria-hidden", "true");
+
+    const polygon = document.createElementNS(svgNS, "polygon");
+    polygon.setAttribute("points", "7,4 20,12 7,20");
+    svg.appendChild(polygon);
+    return svg;
 }
 
 function createDownloadIconSvg(size = 16) {
@@ -146,7 +198,7 @@ function updatePaginationUI() {
     pageNavDiv.hidden = totalImages === 0;
 
     if (currentAlbum) {
-        const label = totalImages === 1 ? "1 photo" : `${totalImages} photos`;
+        const label = totalImages === 1 ? "1 item" : `${totalImages} items`;
         albumCountEl.textContent = label;
     } else {
         albumCountEl.textContent = "";
@@ -156,7 +208,7 @@ function updatePaginationUI() {
         downloadAlbumBtn.href = getAlbumDownloadUrl(currentAlbum);
         downloadAlbumBtn.setAttribute(
             "aria-label",
-            `Download all ${totalImages} full-size photos from ${currentAlbum}`
+            `Download all ${totalImages} full-size items from ${currentAlbum}`
         );
         downloadAlbumBtn.hidden = false;
     } else {
@@ -185,44 +237,62 @@ async function nextPage() {
     await loadThumbnails();
 }
 
-function createThumbnailButton(src, pageLocalIndex) {
+function createThumbnailButton(item, pageLocalIndex) {
     const tile = document.createElement("div");
     tile.className = "photo-tile";
 
+    const isVideo = item.type === "video";
+    const mediaLabel = isVideo ? "video" : "photo";
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "img-btn";
+    btn.className = isVideo ? "img-btn is-video" : "img-btn";
     const globalIdx = page * PAGE_SIZE + pageLocalIndex;
-    btn.setAttribute("aria-label", `Open photo ${globalIdx + 1} of ${totalImages || ""}`.trim());
+    const durationText = isVideo ? formatDuration(item.duration) : "";
+    const durationSuffix = durationText ? `, duration ${durationText}` : "";
+    btn.setAttribute(
+        "aria-label",
+        `Open ${mediaLabel} ${globalIdx + 1} of ${totalImages || ""}${durationSuffix}`.trim()
+    );
 
-    const isImage = hasExtension(src, VALID_IMG_EXTS);
-    if (isImage) {
-        const img = document.createElement("img");
-        img.src = src;
-        img.alt = `${currentAlbum} photo ${globalIdx + 1}`;
-        img.loading = "lazy";
-        img.decoding = "async";
-        btn.appendChild(img);
-    } else if (hasExtension(src, VALID_VID_EXTS)) {
-        const video = document.createElement("video");
-        video.src = src;
-        video.preload = "metadata";
-        btn.appendChild(video);
+    const img = document.createElement("img");
+    img.src = item.url;
+    img.alt = `${currentAlbum} ${mediaLabel} ${globalIdx + 1}`;
+    img.loading = "lazy";
+    img.decoding = "async";
+    if (isVideo) {
+        img.onerror = () => {
+            img.hidden = true;
+        };
+    }
+    btn.appendChild(img);
+
+    if (isVideo) {
+        const playBadge = document.createElement("span");
+        playBadge.className = "video-play-badge";
+        playBadge.setAttribute("aria-hidden", "true");
+        playBadge.appendChild(createPlayIconSvg());
+        btn.appendChild(playBadge);
+
+        if (durationText) {
+            const durationBadge = document.createElement("span");
+            durationBadge.className = "video-duration-badge";
+            durationBadge.textContent = durationText;
+            durationBadge.setAttribute("aria-hidden", "true");
+            btn.appendChild(durationBadge);
+        }
     }
 
     btn.addEventListener("click", () => openLightbox(globalIdx, btn));
     tile.appendChild(btn);
 
-    if (isImage) {
-        const dlLink = document.createElement("a");
-        dlLink.className = "tile-download-btn";
-        dlLink.href = getImageDownloadUrl(currentAlbum, globalIdx);
-        dlLink.setAttribute("download", "");
-        dlLink.setAttribute("aria-label", `Download full-size photo ${globalIdx + 1}`);
-        dlLink.title = "Download full-size photo";
-        dlLink.appendChild(createDownloadIconSvg(16));
-        tile.appendChild(dlLink);
-    }
+    const dlLink = document.createElement("a");
+    dlLink.className = "tile-download-btn";
+    dlLink.href = getImageDownloadUrl(currentAlbum, globalIdx);
+    dlLink.setAttribute("download", "");
+    dlLink.setAttribute("aria-label", `Download original ${mediaLabel} ${globalIdx + 1}`);
+    dlLink.title = `Download original ${mediaLabel}`;
+    dlLink.appendChild(createDownloadIconSvg(16));
+    tile.appendChild(dlLink);
 
     return tile;
 }
@@ -262,19 +332,21 @@ async function loadThumbnails() {
         btnDiv.textContent = "";
 
         if (!Array.isArray(thumbnails) || thumbnails.length === 0) {
-            showStatus("This album has no photos yet.");
+            showStatus("This album has no photos or videos yet.");
             return;
         }
 
         const fragment = document.createDocumentFragment();
-        thumbnails.forEach((src, idx) => {
-            fragment.appendChild(createThumbnailButton(src, idx));
+        thumbnails.forEach((rawItem, idx) => {
+            const item = normalizeThumbItem(rawItem);
+            mediaMetaByIndex.set(startIdx + idx, item);
+            fragment.appendChild(createThumbnailButton(item, idx));
         });
         btnDiv.appendChild(fragment);
     } catch (error) {
         console.error("Failed to load thumbnails:", error);
         btnDiv.textContent = "";
-        showStatus("Could not load photos for this album. Please try again.", true);
+        showStatus("Could not load media for this album. Please try again.", true);
     }
 }
 
@@ -332,6 +404,7 @@ async function selectAlbum(albumName, selectedBtn) {
 
     page = 0;
     currentAlbum = albumName;
+    mediaMetaByIndex.clear();
 
     albumButtons.forEach((btn) => {
         const isSelected = btn === selectedBtn || btn.textContent === albumName;
@@ -355,21 +428,43 @@ async function refreshAlbums(preferredAlbum = currentAlbum) {
 
     if (albumNames.length === 0) {
         currentAlbum = "";
+        mediaMetaByIndex.clear();
         renderAlbumButtons();
         updatePaginationUI();
         btnDiv.textContent = "";
-        showStatus("No albums found yet. Click + Upload to add your first photos.");
+        showStatus("No albums found yet. Click + Upload to add your first photos or videos.");
         return;
     }
 
     currentAlbum = albumNames.includes(preferredAlbum) ? preferredAlbum : albumNames[0];
+    mediaMetaByIndex.clear();
     renderAlbumButtons();
     await fetchAlbumTotal();
     await loadThumbnails();
 }
 
 /* Lightbox */
-function updateLightboxControls() {
+function stopLightboxVideo() {
+    bigVid.onloadedmetadata = null;
+    bigVid.oncanplay = null;
+    bigVid.onerror = null;
+    bigVid.pause();
+    bigVid.removeAttribute("src");
+    bigVid.removeAttribute("poster");
+    bigVid.load();
+    bigVid.hidden = true;
+    videoErrorEl.hidden = true;
+}
+
+function showVideoError(message) {
+    stopLightboxVideo();
+    lightboxLoader.hidden = true;
+    videoErrorMessageEl.textContent = message;
+    videoErrorDownloadEl.href = getImageDownloadUrl(currentAlbum, currentGlobalIndex);
+    videoErrorEl.hidden = false;
+}
+
+function updateLightboxControls(isVideo = isCurrentMediaVideo()) {
     lightboxAlbumEl.textContent = currentAlbum;
     lightboxCounterEl.textContent = totalImages > 0
         ? `${currentGlobalIndex + 1} / ${totalImages}`
@@ -377,11 +472,18 @@ function updateLightboxControls() {
     prevImgBtn.disabled = isRotating || currentGlobalIndex <= 0;
     nextImgBtn.disabled = isRotating || currentGlobalIndex >= totalImages - 1;
     deleteBtn.disabled = isRotating || totalImages === 0;
-    rotateLeftBtn.disabled = isRotating || totalImages === 0;
-    rotateRightBtn.disabled = isRotating || totalImages === 0;
+    deleteBtn.setAttribute("aria-label", isVideo ? "Delete video" : "Delete photo");
+
+    rotateLeftBtn.hidden = isVideo;
+    rotateRightBtn.hidden = isVideo;
+    rotateLeftBtn.disabled = isVideo || isRotating || totalImages === 0;
+    rotateRightBtn.disabled = isVideo || isRotating || totalImages === 0;
 
     const canDownload = !isRotating && totalImages > 0 && Boolean(currentAlbum);
+    const dlLabel = isVideo ? "Download original video" : "Download full-size photo";
     downloadImgBtn.href = canDownload ? getImageDownloadUrl(currentAlbum, currentGlobalIndex) : "#";
+    downloadImgBtn.setAttribute("aria-label", dlLabel);
+    downloadImgBtn.title = `${dlLabel} (D)`;
     downloadImgBtn.classList.toggle("is-disabled", !canDownload);
     downloadImgBtn.setAttribute("aria-disabled", canDownload ? "false" : "true");
     downloadImgBtn.tabIndex = canDownload ? 0 : -1;
@@ -397,10 +499,10 @@ function bustThumbnailCache(globalIdx, version) {
 }
 
 async function rotateCurrentImage(degrees) {
-    if (isRotating || totalImages === 0 || !currentAlbum) return;
+    if (isRotating || totalImages === 0 || !currentAlbum || isCurrentMediaVideo()) return;
 
     isRotating = true;
-    updateLightboxControls();
+    updateLightboxControls(false);
     bigImg.classList.add("is-loading");
     lightboxLoader.textContent = "Rotating...";
     lightboxLoader.hidden = false;
@@ -429,21 +531,105 @@ async function rotateCurrentImage(degrees) {
 
         bustThumbnailCache(currentGlobalIndex, data.version || Date.now());
         isRotating = false;
-        loadLightboxImage();
+        loadLightboxMedia();
     } catch (error) {
         console.error("Rotate request failed:", error);
         isRotating = false;
-        updateLightboxControls();
+        updateLightboxControls(false);
         bigImg.classList.remove("is-loading");
         lightboxLoader.textContent = error.message || "Could not rotate image";
         lightboxLoader.hidden = false;
     }
 }
 
-function loadLightboxImage() {
-    updateLightboxControls();
+async function ensureMediaMeta(globalIdx) {
+    if (mediaMetaByIndex.has(globalIdx)) {
+        return mediaMetaByIndex.get(globalIdx);
+    }
+    const encodedAlbum = encodeURIComponent(currentAlbum);
+    const response = await fetch(
+        `/api/get-thumbnails?start_idx=${globalIdx}&end_idx=${globalIdx + 1}&album_name=${encodedAlbum}`
+    );
+    if (response.status === 401) {
+        window.location.href = "/";
+        return null;
+    }
+    if (!response.ok) {
+        return null;
+    }
+    const items = await response.json();
+    if (Array.isArray(items) && items.length > 0) {
+        const meta = normalizeThumbItem(items[0]);
+        mediaMetaByIndex.set(globalIdx, meta);
+        return meta;
+    }
+    return null;
+}
 
-    bigVid.hidden = true;
+async function loadLightboxMedia() {
+    const loadToken = ++lightboxLoadToken;
+    stopLightboxVideo();
+
+    let meta = mediaMetaByIndex.get(currentGlobalIndex);
+    if (!meta && currentAlbum) {
+        updateLightboxControls(false);
+        bigImg.hidden = true;
+        lightboxLoader.textContent = "Loading...";
+        lightboxLoader.hidden = false;
+        try {
+            meta = await ensureMediaMeta(currentGlobalIndex);
+        } catch (error) {
+            console.error("Failed to fetch media metadata:", error);
+        }
+        if (loadToken !== lightboxLoadToken || lightbox.hidden) return;
+    }
+
+    const isVideo = Boolean(meta && meta.type === "video");
+    updateLightboxControls(isVideo);
+
+    if (isVideo) {
+        bigImg.onload = null;
+        bigImg.onerror = null;
+        bigImg.hidden = true;
+        bigImg.classList.remove("is-loading");
+        bigImg.removeAttribute("src");
+
+        videoErrorEl.hidden = true;
+        bigVid.hidden = false;
+        if (meta && meta.url) {
+            bigVid.poster = meta.url;
+        }
+        lightboxLoader.textContent = "Loading video...";
+        lightboxLoader.hidden = false;
+
+        bigVid.onloadedmetadata = () => {
+            if (loadToken !== lightboxLoadToken) return;
+            if (bigVid.videoWidth === 0) {
+                showVideoError(
+                    "This video's codec isn't supported by your browser. Download the original file to watch it."
+                );
+                return;
+            }
+            lightboxLoader.hidden = true;
+        };
+
+        bigVid.oncanplay = () => {
+            if (loadToken !== lightboxLoadToken) return;
+            lightboxLoader.hidden = true;
+        };
+
+        bigVid.onerror = () => {
+            if (loadToken !== lightboxLoadToken) return;
+            showVideoError(
+                "This video format or codec isn't supported by your browser. Download the original file to play it locally."
+            );
+        };
+
+        bigVid.src = getVideoStreamUrl(currentAlbum, currentGlobalIndex);
+        bigVid.load();
+        return;
+    }
+
     bigImg.hidden = false;
     bigImg.classList.add("is-loading");
     lightboxLoader.hidden = false;
@@ -453,11 +639,13 @@ function loadLightboxImage() {
     const targetSrc = `/api/get-single-image?img_idx=${currentGlobalIndex}&album_name=${encodedAlbum}&t=${cacheBust}`;
 
     bigImg.onload = () => {
+        if (loadToken !== lightboxLoadToken) return;
         bigImg.classList.remove("is-loading");
         lightboxLoader.hidden = true;
     };
 
     bigImg.onerror = () => {
+        if (loadToken !== lightboxLoadToken) return;
         bigImg.classList.remove("is-loading");
         lightboxLoader.textContent = "Failed to load image";
         lightboxLoader.hidden = false;
@@ -473,13 +661,15 @@ function openLightbox(globalIdx, triggerBtn) {
     lastFocusedThumb = triggerBtn || null;
     lightbox.hidden = false;
     updateBodyScrollLock();
-    loadLightboxImage();
+    loadLightboxMedia();
     backBtn.focus();
 }
 
 async function closeLightbox() {
     if (lightbox.hidden) return;
 
+    lightboxLoadToken += 1;
+    stopLightboxVideo();
     lightbox.hidden = true;
     updateBodyScrollLock();
 
@@ -496,13 +686,13 @@ async function closeLightbox() {
 function nextImage() {
     if (isRotating || currentGlobalIndex >= totalImages - 1) return;
     currentGlobalIndex += 1;
-    loadLightboxImage();
+    loadLightboxMedia();
 }
 
 function previousImage() {
     if (isRotating || currentGlobalIndex <= 0) return;
     currentGlobalIndex -= 1;
-    loadLightboxImage();
+    loadLightboxMedia();
 }
 
 /* Upload Modal */
@@ -648,7 +838,7 @@ uploadForm.addEventListener("submit", async (event) => {
     }
 
     if (selectedUploadFiles.length === 0) {
-        showUploadError("Select at least one photo to upload.");
+        showUploadError("Select at least one photo or video to upload.");
         return;
     }
 
@@ -693,7 +883,7 @@ uploadForm.addEventListener("submit", async (event) => {
     } finally {
         uploadSubmitBtn.disabled = false;
         uploadCancelBtn.disabled = false;
-        uploadSubmitBtn.textContent = "Upload photos";
+        uploadSubmitBtn.textContent = "Upload media";
     }
 });
 
@@ -711,8 +901,10 @@ function clearDeleteError() {
 function openDeleteModal() {
     if (totalImages === 0 || !currentAlbum) return;
 
+    const isVideo = isCurrentMediaVideo();
     clearDeleteError();
-    deleteContextEl.textContent = `Photo ${currentGlobalIndex + 1} of ${totalImages} in "${currentAlbum}".`;
+    deleteModalTitleEl.textContent = isVideo ? "Delete video permanently?" : "Delete photo permanently?";
+    deleteContextEl.textContent = `${isVideo ? "Video" : "Photo"} ${currentGlobalIndex + 1} of ${totalImages} in "${currentAlbum}".`;
     deleteConfirmInput.value = "";
     deleteConfirmBtn.disabled = true;
     deleteModal.hidden = false;
@@ -779,6 +971,7 @@ deleteForm.addEventListener("submit", async (event) => {
         }
 
         closeDeleteModal();
+        mediaMetaByIndex.clear();
         await fetchAlbumTotal();
         await loadThumbnails();
 
@@ -788,7 +981,7 @@ deleteForm.addEventListener("submit", async (event) => {
             if (currentGlobalIndex >= totalImages) {
                 currentGlobalIndex = totalImages - 1;
             }
-            loadLightboxImage();
+            loadLightboxMedia();
         }
     } catch (error) {
         console.error("Delete request failed:", error);
@@ -844,9 +1037,9 @@ document.addEventListener("keydown", (event) => {
         } else if (event.key === "ArrowLeft") {
             previousImage();
         } else if (event.key === "r" && !event.ctrlKey && !event.metaKey && !event.altKey) {
-            rotateCurrentImage(90);
+            if (!isCurrentMediaVideo()) rotateCurrentImage(90);
         } else if (event.key === "R" && !event.ctrlKey && !event.metaKey && !event.altKey) {
-            rotateCurrentImage(-90);
+            if (!isCurrentMediaVideo()) rotateCurrentImage(-90);
         } else if (event.key === "d" && !event.ctrlKey && !event.metaKey && !event.altKey) {
             if (!downloadImgBtn.classList.contains("is-disabled")) {
                 downloadImgBtn.click();
