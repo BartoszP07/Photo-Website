@@ -481,6 +481,7 @@ h1 {
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    overscroll-behavior: contain;
     background-color: var(--bg-overlay);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
@@ -641,6 +642,13 @@ h1 {
     display: flex;
     align-items: center;
     justify-content: center;
+    transition: transform var(--dur-med) var(--ease-out),
+                opacity var(--dur-med) var(--ease-out);
+}
+
+.lightbox-media.is-swiping {
+    transition: none;
+    will-change: transform, opacity;
 }
 
 .lightbox-loader {

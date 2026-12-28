@@ -15,6 +15,8 @@ const prevPageBtn = document.getElementById("prev-page-btn");
 const nextPageBtn = document.getElementById("next-page-btn");
 
 const lightbox = document.getElementById("img-overlay-div");
+const lightboxStage = document.getElementById("items-overlay-div");
+const lightboxMedia = lightboxStage.querySelector(".lightbox-media");
 const lightboxAlbumEl = document.getElementById("lightbox-album");
 const lightboxCounterEl = document.getElementById("lightbox-counter");
 const lightboxLoader = document.getElementById("lightbox-loader");
@@ -673,6 +675,8 @@ function openLightbox(globalIdx, triggerBtn) {
 async function closeLightbox() {
     if (lightbox.hidden) return;
 
+    swipeState = null;
+    resetSwipeVisual(false);
     lightboxLoadToken += 1;
     stopLightboxVideo();
     lightbox.hidden = true;
@@ -1103,6 +1107,129 @@ downloadImgBtn.addEventListener("click", (event) => {
 });
 prevPageBtn.addEventListener("click", prevPage);
 nextPageBtn.addEventListener("click", nextPage);
+
+/* Lightbox Touch Swipe Gestures */
+const SWIPE_LOCK_PX = 10;
+const SWIPE_NAV_PX = 50;
+const SWIPE_CLOSE_PX = 80;
+let swipeState = null;
+
+function isViewportZoomed() {
+    return Boolean(window.visualViewport && window.visualViewport.scale > 1.01);
+}
+
+function resetSwipeVisual(animate = false) {
+    if (animate) {
+        lightboxMedia.classList.remove("is-swiping");
+        lightboxMedia.style.transform = "";
+        lightboxMedia.style.opacity = "";
+        return;
+    }
+    lightboxMedia.classList.add("is-swiping");
+    lightboxMedia.style.transform = "";
+    lightboxMedia.style.opacity = "";
+    void lightboxMedia.offsetWidth;
+    lightboxMedia.classList.remove("is-swiping");
+}
+
+lightboxStage.addEventListener("touchstart", (event) => {
+    if (event.touches.length !== 1) {
+        if (swipeState) {
+            swipeState = null;
+            resetSwipeVisual(false);
+        }
+        return;
+    }
+    if (lightbox.hidden || !deleteModal.hidden || !uploadModal.hidden || isRotating || isViewportZoomed()) {
+        return;
+    }
+    // Skip interactive controls so taps and native video scrubbing are unaffected
+    const targetEl = event.target instanceof Element ? event.target : null;
+    if (targetEl && targetEl.closest("button, a, video")) {
+        return;
+    }
+
+    const touch = event.touches[0];
+    swipeState = { startX: touch.clientX, startY: touch.clientY, dx: 0, dy: 0, axis: null };
+}, { passive: true });
+
+lightboxStage.addEventListener("touchmove", (event) => {
+    if (!swipeState) return;
+    if (event.touches.length !== 1 || isViewportZoomed()) {
+        swipeState = null;
+        resetSwipeVisual(false);
+        return;
+    }
+
+    const touch = event.touches[0];
+    const dx = touch.clientX - swipeState.startX;
+    const dy = touch.clientY - swipeState.startY;
+    swipeState.dx = dx;
+    swipeState.dy = dy;
+
+    if (!swipeState.axis) {
+        if (Math.abs(dx) < SWIPE_LOCK_PX && Math.abs(dy) < SWIPE_LOCK_PX) return;
+        if (Math.abs(dx) >= Math.abs(dy)) {
+            swipeState.axis = "x";
+        } else if (dy > 0) {
+            swipeState.axis = "y";
+        } else {
+            swipeState = null;
+            return;
+        }
+        lightboxMedia.classList.add("is-swiping");
+    }
+
+    event.preventDefault();
+
+    if (swipeState.axis === "x") {
+        const canMove = dx < 0 ? currentGlobalIndex < totalImages - 1 : currentGlobalIndex > 0;
+        const factor = canMove ? 0.45 : 0.2;
+        const maxOffset = canMove ? 96 : 40;
+        const offsetX = Math.max(-maxOffset, Math.min(maxOffset, dx * factor));
+        lightboxMedia.style.transform = `translate3d(${offsetX.toFixed(1)}px, 0, 0)`;
+    } else {
+        const clampedDy = Math.max(0, dy);
+        const offsetY = Math.min(140, clampedDy * 0.5);
+        const opacity = Math.max(0.45, 1 - clampedDy / 320);
+        lightboxMedia.style.transform = `translate3d(0, ${offsetY.toFixed(1)}px, 0)`;
+        lightboxMedia.style.opacity = opacity.toFixed(2);
+    }
+}, { passive: false });
+
+lightboxStage.addEventListener("touchend", () => {
+    if (!swipeState) return;
+    const { axis, dx, dy } = swipeState;
+    swipeState = null;
+    if (!axis) return;
+
+    if (axis === "x" && Math.abs(dx) >= SWIPE_NAV_PX) {
+        if (dx < 0 && currentGlobalIndex < totalImages - 1) {
+            resetSwipeVisual(false);
+            nextImage();
+            return;
+        }
+        if (dx > 0 && currentGlobalIndex > 0) {
+            resetSwipeVisual(false);
+            previousImage();
+            return;
+        }
+    }
+
+    if (axis === "y" && dy >= SWIPE_CLOSE_PX && !isViewportZoomed()) {
+        resetSwipeVisual(false);
+        closeLightbox();
+        return;
+    }
+
+    resetSwipeVisual(true);
+});
+
+lightboxStage.addEventListener("touchcancel", () => {
+    if (!swipeState) return;
+    swipeState = null;
+    resetSwipeVisual(true);
+});
 
 lightbox.addEventListener("click", (event) => {
     if (
