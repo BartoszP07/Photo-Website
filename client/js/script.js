@@ -2,7 +2,13 @@ const PAGE_SIZE = 30;
 const NEW_ALBUM_VALUE = "__new__";
 const VALID_IMG_EXTS = [".jpg", ".jpeg", ".png"];
 const VALID_VID_EXTS = [".mp4", ".mov"];
+const sharePathMatch = /^\/share\/([^/]+)\/?$/.exec(window.location.pathname);
+const SHARE_TOKEN = sharePathMatch ? decodeURIComponent(sharePathMatch[1]) : null;
+const IS_SHARE_MODE = Boolean(SHARE_TOKEN);
 
+const galleryTitleEl = document.getElementById("gallery-title");
+const shareModeBadgeEl = document.getElementById("share-mode-badge");
+const shareAlbumBtn = document.getElementById("share-album-btn");
 const btnDiv = document.getElementById("img-btn-div");
 const albumsGrid = document.getElementById("albums-grid");
 const galleryStatus = document.getElementById("gallery-status");
@@ -108,6 +114,18 @@ const moveNewAlbumField = document.getElementById("move-new-album-field");
 const moveNewAlbumInput = document.getElementById("move-new-album-input");
 const moveSubmitBtn = document.getElementById("move-submit-btn");
 
+// Share modal elements
+const shareModal = document.getElementById("share-modal");
+const shareCloseBtn = document.getElementById("share-close-btn");
+const shareDoneBtn = document.getElementById("share-done-btn");
+const shareForm = document.getElementById("share-form");
+const shareContextEl = document.getElementById("share-context");
+const shareErrorEl = document.getElementById("share-error");
+const shareExpirySelect = document.getElementById("share-expiry-select");
+const shareCreateBtn = document.getElementById("share-create-btn");
+const shareEmptyEl = document.getElementById("share-empty");
+const shareLinksList = document.getElementById("share-links-list");
+
 let albumsData = [];
 let albumNames = [];
 let albumButtons = [];
@@ -133,15 +151,39 @@ let pendingDeleteIndices = null;
 let isBulkDownloading = false;
 
 function getImageDownloadUrl(album, idx) {
+    if (IS_SHARE_MODE) {
+        return `/api/share/${encodeURIComponent(SHARE_TOKEN)}/download-image?img_idx=${idx}`;
+    }
     return `/api/download-image?album_name=${encodeURIComponent(album)}&img_idx=${idx}`;
 }
 
 function getVideoStreamUrl(album, idx) {
+    if (IS_SHARE_MODE) {
+        return `/api/share/${encodeURIComponent(SHARE_TOKEN)}/video?img_idx=${idx}`;
+    }
     return `/api/video?album_name=${encodeURIComponent(album)}&img_idx=${idx}`;
 }
 
 function getAlbumDownloadUrl(album) {
+    if (IS_SHARE_MODE) {
+        return `/api/share/${encodeURIComponent(SHARE_TOKEN)}/download-album`;
+    }
     return `/api/download-album?album_name=${encodeURIComponent(album)}`;
+}
+
+function getThumbnailsApiUrl(album, startIdx, endIdx) {
+    if (IS_SHARE_MODE) {
+        return `/api/share/${encodeURIComponent(SHARE_TOKEN)}/thumbnails?start_idx=${startIdx}&end_idx=${endIdx}`;
+    }
+    return `/api/get-thumbnails?start_idx=${startIdx}&end_idx=${endIdx}&album_name=${encodeURIComponent(album)}`;
+}
+
+function getSingleImageUrl(album, idx) {
+    const cacheBust = Date.now();
+    if (IS_SHARE_MODE) {
+        return `/api/share/${encodeURIComponent(SHARE_TOKEN)}/image?img_idx=${idx}&t=${cacheBust}`;
+    }
+    return `/api/get-single-image?img_idx=${idx}&album_name=${encodeURIComponent(album)}&t=${cacheBust}`;
 }
 
 function formatDuration(seconds) {
@@ -243,7 +285,8 @@ function updateBodyScrollLock() {
         || !deleteModal.hidden
         || !renameAlbumModal.hidden
         || !deleteAlbumModal.hidden
-        || !moveModal.hidden;
+        || !moveModal.hidden
+        || !shareModal.hidden;
     document.body.classList.toggle("lightbox-open", anyModalOpen);
 }
 
@@ -335,6 +378,7 @@ function updatePaginationUI() {
     if (isAlbumsOverview) {
         pageNavDiv.hidden = true;
         selectModeBtn.hidden = true;
+        shareAlbumBtn.hidden = true;
         downloadAlbumBtn.hidden = true;
         downloadAlbumBtn.removeAttribute("href");
         const count = albumsData.length;
@@ -357,8 +401,10 @@ function updatePaginationUI() {
         albumCountEl.textContent = "";
     }
 
+    shareAlbumBtn.hidden = IS_SHARE_MODE || !currentAlbum;
+
     if (currentAlbum && totalImages > 0) {
-        selectModeBtn.hidden = false;
+        selectModeBtn.hidden = IS_SHARE_MODE;
         downloadAlbumBtn.href = getAlbumDownloadUrl(currentAlbum);
         downloadAlbumBtn.setAttribute(
             "aria-label",
@@ -485,15 +531,18 @@ async function loadThumbnails() {
 
     const startIdx = page * PAGE_SIZE;
     const endIdx = startIdx + PAGE_SIZE;
-    const encodedAlbum = encodeURIComponent(currentAlbum);
 
     try {
-        const response = await fetch(
-            `/api/get-thumbnails?start_idx=${startIdx}&end_idx=${endIdx}&album_name=${encodedAlbum}`
-        );
+        const response = await fetch(getThumbnailsApiUrl(currentAlbum, startIdx, endIdx));
 
-        if (response.status === 401) {
+        if (!IS_SHARE_MODE && response.status === 401) {
             window.location.href = "/";
+            return;
+        }
+
+        if (IS_SHARE_MODE && response.status === 404) {
+            btnDiv.textContent = "";
+            showStatus("This share link is invalid or has expired.", true);
             return;
         }
 
@@ -793,13 +842,14 @@ function updateLightboxControls(isVideo = isCurrentMediaVideo()) {
         : "";
     prevImgBtn.disabled = isRotating || currentGlobalIndex <= 0;
     nextImgBtn.disabled = isRotating || currentGlobalIndex >= totalImages - 1;
-    deleteBtn.disabled = isRotating || totalImages === 0;
+    deleteBtn.hidden = IS_SHARE_MODE;
+    deleteBtn.disabled = IS_SHARE_MODE || isRotating || totalImages === 0;
     deleteBtn.setAttribute("aria-label", isVideo ? "Delete video" : "Delete photo");
 
-    rotateLeftBtn.hidden = isVideo;
-    rotateRightBtn.hidden = isVideo;
-    rotateLeftBtn.disabled = isVideo || isRotating || totalImages === 0;
-    rotateRightBtn.disabled = isVideo || isRotating || totalImages === 0;
+    rotateLeftBtn.hidden = IS_SHARE_MODE || isVideo;
+    rotateRightBtn.hidden = IS_SHARE_MODE || isVideo;
+    rotateLeftBtn.disabled = IS_SHARE_MODE || isVideo || isRotating || totalImages === 0;
+    rotateRightBtn.disabled = IS_SHARE_MODE || isVideo || isRotating || totalImages === 0;
 
     const canDownload = !isRotating && totalImages > 0 && Boolean(currentAlbum);
     const dlLabel = isVideo ? "Download original video" : "Download full-size photo";
@@ -868,11 +918,8 @@ async function ensureMediaMeta(globalIdx) {
     if (mediaMetaByIndex.has(globalIdx)) {
         return mediaMetaByIndex.get(globalIdx);
     }
-    const encodedAlbum = encodeURIComponent(currentAlbum);
-    const response = await fetch(
-        `/api/get-thumbnails?start_idx=${globalIdx}&end_idx=${globalIdx + 1}&album_name=${encodedAlbum}`
-    );
-    if (response.status === 401) {
+    const response = await fetch(getThumbnailsApiUrl(currentAlbum, globalIdx, globalIdx + 1));
+    if (!IS_SHARE_MODE && response.status === 401) {
         window.location.href = "/";
         return null;
     }
@@ -956,9 +1003,7 @@ async function loadLightboxMedia() {
     bigImg.classList.add("is-loading");
     lightboxLoader.hidden = false;
 
-    const encodedAlbum = encodeURIComponent(currentAlbum);
-    const cacheBust = Date.now();
-    const targetSrc = `/api/get-single-image?img_idx=${currentGlobalIndex}&album_name=${encodedAlbum}&t=${cacheBust}`;
+    const targetSrc = getSingleImageUrl(currentAlbum, currentGlobalIndex);
 
     bigImg.onload = () => {
         if (loadToken !== lightboxLoadToken) return;
@@ -1805,6 +1850,237 @@ moveForm.addEventListener("submit", async (event) => {
     }
 });
 
+/* Share Album Modal */
+let activeShareLinks = [];
+
+function showShareError(message) {
+    shareErrorEl.textContent = message;
+    shareErrorEl.hidden = false;
+}
+
+function clearShareError() {
+    shareErrorEl.textContent = "";
+    shareErrorEl.hidden = true;
+}
+
+function formatShareExpiry(expiresAt) {
+    if (!expiresAt) return "Never expires";
+    return `Expires ${new Date(expiresAt).toLocaleDateString(undefined, {
+        year: "numeric",
+        month: "short",
+        day: "numeric"
+    })}`;
+}
+
+async function copyTextToClipboard(text, inputEl) {
+    if (navigator.clipboard && window.isSecureContext) {
+        try {
+            await navigator.clipboard.writeText(text);
+            return true;
+        } catch {
+            // Fall through to input selection fallback
+        }
+    }
+    if (inputEl) {
+        inputEl.focus();
+        inputEl.select();
+        try {
+            return document.execCommand("copy");
+        } catch {
+            return false;
+        }
+    }
+    return false;
+}
+
+function renderShareLinks() {
+    shareLinksList.textContent = "";
+    if (activeShareLinks.length === 0) {
+        shareEmptyEl.hidden = false;
+        shareLinksList.hidden = true;
+        return;
+    }
+
+    shareEmptyEl.hidden = true;
+    shareLinksList.hidden = false;
+
+    const fragment = document.createDocumentFragment();
+    activeShareLinks.forEach((link) => {
+        const fullUrl = `${window.location.origin}${link.url}`;
+        const li = document.createElement("li");
+        li.className = "share-link-item";
+
+        const urlInput = document.createElement("input");
+        urlInput.type = "text";
+        urlInput.readOnly = true;
+        urlInput.className = "modal-input share-link-url";
+        urlInput.value = fullUrl;
+        urlInput.setAttribute("aria-label", `Share link for ${link.album}`);
+        urlInput.addEventListener("focus", () => urlInput.select());
+
+        const footer = document.createElement("div");
+        footer.className = "share-link-footer";
+
+        const meta = document.createElement("span");
+        meta.className = "share-link-meta";
+        meta.textContent = formatShareExpiry(link.expiresAt);
+
+        const actions = document.createElement("div");
+        actions.className = "share-link-actions";
+
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "album-action-btn";
+        copyBtn.textContent = "Copy";
+        copyBtn.addEventListener("click", async () => {
+            const copied = await copyTextToClipboard(fullUrl, urlInput);
+            copyBtn.textContent = copied ? "Copied" : "Select & copy";
+            setTimeout(() => {
+                copyBtn.textContent = "Copy";
+            }, 1800);
+        });
+
+        const revokeBtn = document.createElement("button");
+        revokeBtn.type = "button";
+        revokeBtn.className = "album-action-btn is-danger";
+        revokeBtn.textContent = "Revoke";
+        revokeBtn.addEventListener("click", async () => {
+            clearShareError();
+            revokeBtn.disabled = true;
+            revokeBtn.textContent = "Revoking...";
+            try {
+                const response = await fetch(`/api/share-links/${encodeURIComponent(link.token)}`, {
+                    method: "DELETE"
+                });
+                if (response.status === 401) {
+                    window.location.href = "/";
+                    return;
+                }
+                if (!response.ok) {
+                    const data = await response.json().catch(() => ({}));
+                    showShareError(data.message || "Could not revoke share link.");
+                    revokeBtn.disabled = false;
+                    revokeBtn.textContent = "Revoke";
+                    return;
+                }
+                activeShareLinks = activeShareLinks.filter((item) => item.token !== link.token);
+                renderShareLinks();
+            } catch (error) {
+                console.error("Revoke share link failed:", error);
+                showShareError("Could not reach the server. Please try again.");
+                revokeBtn.disabled = false;
+                revokeBtn.textContent = "Revoke";
+            }
+        });
+
+        actions.append(copyBtn, revokeBtn);
+        footer.append(meta, actions);
+        li.append(urlInput, footer);
+        fragment.appendChild(li);
+    });
+
+    shareLinksList.appendChild(fragment);
+}
+
+async function loadActiveShareLinks() {
+    if (!currentAlbum) return;
+    shareEmptyEl.textContent = "Loading active links...";
+    shareEmptyEl.hidden = false;
+    shareLinksList.hidden = true;
+
+    try {
+        const response = await fetch(`/api/share-links?album_name=${encodeURIComponent(currentAlbum)}`);
+        if (response.status === 401) {
+            window.location.href = "/";
+            return;
+        }
+        if (!response.ok) {
+            throw new Error(`Status ${response.status}`);
+        }
+        const list = await response.json();
+        activeShareLinks = Array.isArray(list) ? list : [];
+        shareEmptyEl.textContent = "No active share links for this album yet.";
+        renderShareLinks();
+    } catch (error) {
+        console.error("Failed to load share links:", error);
+        activeShareLinks = [];
+        shareEmptyEl.textContent = "No active share links for this album yet.";
+        renderShareLinks();
+        showShareError("Could not load existing share links.");
+    }
+}
+
+async function openShareModal() {
+    if (IS_SHARE_MODE || !currentAlbum) return;
+    clearShareError();
+    shareContextEl.textContent = `Anyone with a link can view and download "${currentAlbum}" in read-only mode.`;
+    shareExpirySelect.value = "";
+    shareCreateBtn.disabled = false;
+    shareCreateBtn.textContent = "Create link";
+    shareModal.hidden = false;
+    updateBodyScrollLock();
+    shareCreateBtn.focus();
+    await loadActiveShareLinks();
+}
+
+function closeShareModal() {
+    if (shareModal.hidden) return;
+    shareModal.hidden = true;
+    updateBodyScrollLock();
+    if (!shareAlbumBtn.hidden) {
+        shareAlbumBtn.focus();
+    }
+}
+
+shareAlbumBtn.addEventListener("click", openShareModal);
+shareCloseBtn.addEventListener("click", closeShareModal);
+shareDoneBtn.addEventListener("click", closeShareModal);
+shareModal.addEventListener("click", (event) => {
+    if (event.target === shareModal) closeShareModal();
+});
+
+shareForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!currentAlbum) return;
+    clearShareError();
+
+    const rawDays = shareExpirySelect.value;
+    const payload = { album_name: currentAlbum };
+    if (rawDays) {
+        payload.expires_in_days = Number(rawDays);
+    }
+
+    shareCreateBtn.disabled = true;
+    shareCreateBtn.textContent = "Creating...";
+
+    try {
+        const response = await fetch("/api/share-album", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+        });
+        const data = await response.json().catch(() => ({}));
+
+        if (response.status === 401) {
+            window.location.href = "/";
+            return;
+        }
+        if (!response.ok) {
+            showShareError(data.message || "Could not create share link.");
+            return;
+        }
+
+        activeShareLinks = [data, ...activeShareLinks];
+        renderShareLinks();
+    } catch (error) {
+        console.error("Create share link failed:", error);
+        showShareError("Could not reach the server. Please try again.");
+    } finally {
+        shareCreateBtn.disabled = false;
+        shareCreateBtn.textContent = "Create link";
+    }
+});
+
 /* Lightbox & Page Navigation Listeners */
 prevImgBtn.addEventListener("click", previousImage);
 nextImgBtn.addEventListener("click", nextImage);
@@ -1974,6 +2250,11 @@ document.addEventListener("keydown", (event) => {
         return;
     }
 
+    if (!shareModal.hidden) {
+        if (event.key === "Escape") closeShareModal();
+        return;
+    }
+
     if (!uploadModal.hidden) {
         if (event.key === "Escape") closeUploadModal();
         return;
@@ -1986,9 +2267,9 @@ document.addEventListener("keydown", (event) => {
             nextImage();
         } else if (event.key === "ArrowLeft") {
             previousImage();
-        } else if (event.key === "r" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        } else if (!IS_SHARE_MODE && event.key === "r" && !event.ctrlKey && !event.metaKey && !event.altKey) {
             if (!isCurrentMediaVideo()) rotateCurrentImage(90);
-        } else if (event.key === "R" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        } else if (!IS_SHARE_MODE && event.key === "R" && !event.ctrlKey && !event.metaKey && !event.altKey) {
             if (!isCurrentMediaVideo()) rotateCurrentImage(-90);
         } else if (event.key === "d" && !event.ctrlKey && !event.metaKey && !event.altKey) {
             if (!downloadImgBtn.classList.contains("is-disabled")) {
@@ -2015,6 +2296,40 @@ logoutBtn.addEventListener("click", async () => {
 });
 
 window.addEventListener("load", async () => {
+    if (IS_SHARE_MODE) {
+        openUploadBtn.hidden = true;
+        logoutBtn.hidden = true;
+        shareAlbumBtn.hidden = true;
+        albumNavDiv.hidden = true;
+        selectModeBtn.hidden = true;
+        rotateLeftBtn.hidden = true;
+        rotateRightBtn.hidden = true;
+        deleteBtn.hidden = true;
+        shareModeBadgeEl.hidden = false;
+        showSkeletons(12);
+
+        try {
+            const response = await fetch(`/api/share/${encodeURIComponent(SHARE_TOKEN)}/info`);
+            if (!response.ok) {
+                btnDiv.textContent = "";
+                showStatus("This share link is invalid or has expired.", true);
+                return;
+            }
+            const info = await response.json();
+            currentAlbum = info.album || "";
+            totalImages = Number(info.total) || 0;
+            galleryTitleEl.textContent = currentAlbum || "Shared Album";
+            document.title = currentAlbum ? `${currentAlbum} — Shared Photos` : "Shared Photos";
+            updatePaginationUI();
+            await loadThumbnails();
+        } catch (error) {
+            console.error("Failed to load shared album:", error);
+            btnDiv.textContent = "";
+            showStatus("Could not load this shared album. Please try again.", true);
+        }
+        return;
+    }
+
     showSkeletons(12);
 
     try {

@@ -1,6 +1,7 @@
 .vscode/
 node_modules/
 server/imgs/
+server/shares.json
 .cache/
 .env
 package-lock.json

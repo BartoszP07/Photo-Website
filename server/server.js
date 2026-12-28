@@ -23,6 +23,7 @@ require("dotenv").config();
 const port = process.env.SERVER_PORT || process.env.HOST_PORT || 3000;
 const IMGS_DIR = path.resolve(__dirname, "imgs");
 const THUMB_CACHE_DIR = path.resolve(__dirname, ".cache");
+const SHARES_FILE = path.resolve(__dirname, "shares.json");
 const isProduction = process.env.NODE_ENV === "production";
 
 app.set("trust proxy", 1);
@@ -47,6 +48,8 @@ app.use("/imgs", requireAuth, express.static(IMGS_DIR));
 // Dictionary for all media
 let images = {};
 let albums = [];
+let shares = {};
+let shareWriteQueue = Promise.resolve();
 const imageVersions = new Map();
 const videoDurations = new Map();
 let ffmpegMissingLogged = false;
@@ -74,6 +77,81 @@ function requireAuth(request, response, next) {
     if (!request.session || !request.session.isLoggedIn) {
         return response.status(401).json({ message: "Authentication required" });
     }
+    next();
+}
+
+const SHARE_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+async function loadShares() {
+    try {
+        const raw = await fs.readFile(SHARES_FILE, "utf8");
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            shares = parsed;
+            pruneExpiredShares();
+            return;
+        }
+    } catch (error) {
+        if (!error || error.code !== "ENOENT") {
+            console.error("Failed to load shares.json:", error);
+        }
+    }
+    shares = {};
+}
+
+function saveShares() {
+    const snapshot = JSON.stringify(shares, null, 2);
+    shareWriteQueue = shareWriteQueue
+        .catch(() => {})
+        .then(async () => {
+            const tmpPath = `${SHARES_FILE}.${process.pid}.${Date.now()}.tmp`;
+            try {
+                await fs.writeFile(tmpPath, snapshot, "utf8");
+                await fs.rename(tmpPath, SHARES_FILE);
+            } catch (error) {
+                await fs.unlink(tmpPath).catch(() => {});
+                console.error("Failed to save shares.json:", error);
+            }
+        });
+    return shareWriteQueue;
+}
+
+function pruneExpiredShares() {
+    const now = Date.now();
+    let changed = false;
+    for (const [token, entry] of Object.entries(shares)) {
+        if (!entry || typeof entry.album !== "string" || (entry.expiresAt && now > entry.expiresAt)) {
+            delete shares[token];
+            changed = true;
+        }
+    }
+    if (changed) {
+        void saveShares();
+    }
+    return changed;
+}
+
+function resolveActiveShare(token) {
+    if (typeof token !== "string" || !SHARE_TOKEN_RE.test(token)) return null;
+    if (!Object.prototype.hasOwnProperty.call(shares, token)) return null;
+    const entry = shares[token];
+    if (!entry || typeof entry.album !== "string") return null;
+    if (entry.expiresAt && Date.now() > entry.expiresAt) {
+        delete shares[token];
+        void saveShares();
+        return null;
+    }
+    if (!images[entry.album]) return null;
+    return entry;
+}
+
+function requireShareToken(request, response, next) {
+    const entry = resolveActiveShare(request.params.token);
+    if (!entry) {
+        return response.status(404).json({ message: "Share link not found or expired." });
+    }
+    request.sharedAlbum = entry.album;
+    request.shareEntry = entry;
     next();
 }
 
@@ -351,6 +429,15 @@ app.get("/gallery", function (request, response) {
     response.sendFile(path.join(__dirname, "..", "client", "index.html"));
 });
 
+// Public read-only shared album view (serves gallery shell; status 404 if invalid/expired)
+app.get("/share/:token", function (request, response) {
+    const entry = resolveActiveShare(request.params.token);
+    if (!entry) {
+        response.status(404);
+    }
+    response.sendFile(path.join(__dirname, "..", "client", "index.html"));
+});
+
 // Function to load all images
 async function LoadImages() {
     const imgs = {};
@@ -388,13 +475,9 @@ async function LoadImages() {
     }
 }
 
-// Get a single full sized image
-app.get("/api/get-single-image", requireAuth, async function (request, response) {
+async function serveSingleImage(request, response, album, idx) {
     try {
-        const idx = parseInt(request.query.img_idx, 10) || 0;
-        const album = request.query.album_name;
-
-        if (!album || !images[album] || !images[album][idx]) {
+        if (!album || !images[album] || Number.isNaN(idx) || idx < 0 || !images[album][idx]) {
             return response.status(404).send("Image index out of bounds");
         }
 
@@ -428,14 +511,10 @@ app.get("/api/get-single-image", requireAuth, async function (request, response)
         console.error("Single image error:", error);
         response.status(500).send("Couldn't load image");
     }
-});
+}
 
-// Stream a video with HTTP Range (206 Partial Content) support for desktop & iOS Safari
-app.get("/api/video", requireAuth, async function (request, response) {
+async function serveVideo(request, response, album, idx) {
     try {
-        const album = sanitizeAlbumName(request.query.album_name);
-        const idx = Number.parseInt(request.query.img_idx, 10);
-
         if (!album || !images[album] || Number.isNaN(idx) || idx < 0 || idx >= images[album].length) {
             return response.status(404).send("Video not found");
         }
@@ -536,14 +615,10 @@ app.get("/api/video", requireAuth, async function (request, response) {
             return response.status(500).send("Could not load video");
         }
     }
-});
+}
 
-// Download a single original full-sized image or video
-app.get("/api/download-image", requireAuth, async function (request, response) {
+async function serveDownloadImage(request, response, album, idx) {
     try {
-        const album = sanitizeAlbumName(request.query.album_name);
-        const idx = Number.parseInt(request.query.img_idx, 10);
-
         if (!album || !images[album] || Number.isNaN(idx) || idx < 0 || idx >= images[album].length) {
             return response.status(404).send("Media not found");
         }
@@ -565,12 +640,9 @@ app.get("/api/download-image", requireAuth, async function (request, response) {
         console.error("Download media error:", error);
         return response.status(404).send("Media not found");
     }
-});
+}
 
-// Stream an entire album of original full-sized images and videos as a ZIP archive
-app.get("/api/download-album", requireAuth, async function (request, response) {
-    const album = sanitizeAlbumName(request.query.album_name);
-
+async function serveDownloadAlbum(request, response, album) {
     if (!album || !images[album] || images[album].length === 0) {
         return response.status(404).send("Album not found or empty");
     }
@@ -629,6 +701,32 @@ app.get("/api/download-album", requireAuth, async function (request, response) {
             response.status(500).send("Could not finalize album archive");
         }
     }
+}
+
+// Get a single full sized image
+app.get("/api/get-single-image", requireAuth, function (request, response) {
+    const idx = parseInt(request.query.img_idx, 10) || 0;
+    return serveSingleImage(request, response, request.query.album_name, idx);
+});
+
+// Stream a video with HTTP Range (206 Partial Content) support for desktop & iOS Safari
+app.get("/api/video", requireAuth, function (request, response) {
+    const album = sanitizeAlbumName(request.query.album_name);
+    const idx = Number.parseInt(request.query.img_idx, 10);
+    return serveVideo(request, response, album, idx);
+});
+
+// Download a single original full-sized image or video
+app.get("/api/download-image", requireAuth, function (request, response) {
+    const album = sanitizeAlbumName(request.query.album_name);
+    const idx = Number.parseInt(request.query.img_idx, 10);
+    return serveDownloadImage(request, response, album, idx);
+});
+
+// Stream an entire album of original full-sized images and videos as a ZIP archive
+app.get("/api/download-album", requireAuth, function (request, response) {
+    const album = sanitizeAlbumName(request.query.album_name);
+    return serveDownloadAlbum(request, response, album);
 });
 
 // Stream selected original full-sized images and videos as a ZIP archive
@@ -788,23 +886,14 @@ app.delete("/api/delete-images", requireAuth, async function (request, response)
     }
 });
 
-// Get thumbnail metadata for a slice of an album
-app.get("/api/get-thumbnails", requireAuth, async function (request, response) {
-    const start_idx = parseInt(request.query.start_idx, 10) || 0;
-    const end_idx = parseInt(request.query.end_idx, 10) || 10;
-    const album = request.query.album_name;
-
-    if (!album || !images[album]) {
-        return response.status(404).send("Album not found");
-    }
-
-    const chunk = images[album].slice(start_idx, end_idx);
-    const items = await Promise.all(
+async function buildThumbnailMetadata(album, startIdx, endIdx, buildUrl) {
+    const chunk = images[album].slice(startIdx, endIdx);
+    return Promise.all(
         chunk.map(async (mediaRelPath) => {
             const filename = mediaRelPath.split("/").pop();
             const version = imageVersions.get(`${album}/${filename}`);
             const query = version ? `?v=${version}` : "";
-            const url = `/api/thumbnail/${encodeURIComponent(album)}/${encodeURIComponent(filename)}${query}`;
+            const url = `${buildUrl(filename)}${query}`;
             const isVideo = isVideoFile(filename);
             let duration = null;
 
@@ -827,14 +916,12 @@ app.get("/api/get-thumbnails", requireAuth, async function (request, response) {
             };
         })
     );
+}
 
-    response.status(200).json(items);
-});
-
-// Resize and serve a single image or video poster thumbnail
-app.get("/api/thumbnail/:album/:filename", requireAuth, async function (request, response) {
-    const album = request.params.album;
-    const filename = request.params.filename;
+async function serveThumbnail(request, response, album, filename) {
+    if (path.basename(filename) !== filename) {
+        return response.status(400).send("Invalid path");
+    }
     const media_path = resolveInsideImgs(album, filename);
 
     if (!media_path) {
@@ -894,6 +981,30 @@ app.get("/api/thumbnail/:album/:filename", requireAuth, async function (request,
         console.error("Thumbnail error:", error);
         return response.status(500).send("Could not generate thumbnail");
     }
+}
+
+// Get thumbnail metadata for a slice of an album
+app.get("/api/get-thumbnails", requireAuth, async function (request, response) {
+    const start_idx = parseInt(request.query.start_idx, 10) || 0;
+    const end_idx = parseInt(request.query.end_idx, 10) || 10;
+    const album = request.query.album_name;
+
+    if (!album || !images[album]) {
+        return response.status(404).send("Album not found");
+    }
+
+    const items = await buildThumbnailMetadata(
+        album,
+        start_idx,
+        end_idx,
+        (filename) => `/api/thumbnail/${encodeURIComponent(album)}/${encodeURIComponent(filename)}`
+    );
+    response.status(200).json(items);
+});
+
+// Resize and serve a single image or video poster thumbnail
+app.get("/api/thumbnail/:album/:filename", requireAuth, function (request, response) {
+    return serveThumbnail(request, response, request.params.album, request.params.filename);
 });
 
 // Upload one or more photos/videos into an existing or new album
@@ -1184,6 +1295,17 @@ app.post("/api/rename-album", requireAuth, async function (request, response) {
 
         images = await LoadImages();
 
+        let sharesUpdated = false;
+        for (const entry of Object.values(shares)) {
+            if (entry && entry.album === oldName) {
+                entry.album = newName;
+                sharesUpdated = true;
+            }
+        }
+        if (sharesUpdated) {
+            await saveShares();
+        }
+
         return response.status(200).json({
             old_name: oldName,
             new_name: newName
@@ -1232,6 +1354,17 @@ app.delete("/api/delete-album", requireAuth, async function (request, response) 
         await fs.rmdir(albumDir);
         images = await LoadImages();
 
+        let sharesUpdated = false;
+        for (const [token, entry] of Object.entries(shares)) {
+            if (entry && entry.album === album) {
+                delete shares[token];
+                sharesUpdated = true;
+            }
+        }
+        if (sharesUpdated) {
+            await saveShares();
+        }
+
         return response.status(200).json({ deleted: album });
     } catch (error) {
         if (error && (error.code === "ENOTEMPTY" || error.code === "EEXIST")) {
@@ -1262,8 +1395,130 @@ app.get("/api/get-total-album-images", requireAuth, async function (request, res
     }
 });
 
+// Create a shareable read-only link for an album (with optional expiry in days)
+app.post("/api/share-album", requireAuth, async function (request, response) {
+    try {
+        const { album_name, expires_in_days } = request.body || {};
+        const album = sanitizeAlbumName(album_name);
+
+        if (!album || !images[album]) {
+            return response.status(404).json({ message: "Album not found." });
+        }
+
+        let expiresAt = null;
+        if (expires_in_days !== undefined && expires_in_days !== null && expires_in_days !== "") {
+            const days = Number(expires_in_days);
+            if (!Number.isFinite(days) || days <= 0 || days > 3650) {
+                return response.status(400).json({ message: "Expiry must be between 1 and 3650 days." });
+            }
+            expiresAt = Date.now() + Math.round(days * 24 * 60 * 60 * 1000);
+        }
+
+        pruneExpiredShares();
+        const token = crypto.randomBytes(24).toString("base64url");
+        const createdAt = Date.now();
+        shares[token] = { album, createdAt, expiresAt };
+        await saveShares();
+
+        return response.status(201).json({
+            token,
+            album,
+            createdAt,
+            expiresAt,
+            url: `/share/${token}`
+        });
+    } catch (error) {
+        console.error("Create share link error:", error);
+        return response.status(500).json({ message: "Could not create share link." });
+    }
+});
+
+// List active share links (optionally filtered to one album)
+app.get("/api/share-links", requireAuth, function (request, response) {
+    pruneExpiredShares();
+    const rawAlbum = request.query.album_name;
+    const filterAlbum = rawAlbum !== undefined && rawAlbum !== "" ? sanitizeAlbumName(rawAlbum) : null;
+    if (rawAlbum !== undefined && rawAlbum !== "" && !filterAlbum) {
+        return response.status(400).json({ message: "Invalid album name." });
+    }
+
+    const list = Object.entries(shares)
+        .filter(([, entry]) => entry && images[entry.album] && (!filterAlbum || entry.album === filterAlbum))
+        .map(([token, entry]) => ({
+            token,
+            album: entry.album,
+            createdAt: entry.createdAt,
+            expiresAt: entry.expiresAt || null,
+            url: `/share/${token}`
+        }))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+    return response.status(200).json(list);
+});
+
+// Revoke an active share link
+app.delete("/api/share-links/:token", requireAuth, async function (request, response) {
+    const token = request.params.token;
+    if (typeof token !== "string" || !SHARE_TOKEN_RE.test(token) || !Object.prototype.hasOwnProperty.call(shares, token)) {
+        return response.status(404).json({ message: "Share link not found." });
+    }
+
+    delete shares[token];
+    await saveShares();
+    return response.status(200).json({ revoked: token });
+});
+
+// Public read-only shared album API (strictly scoped to the token's album)
+app.get("/api/share/:token/info", requireShareToken, function (request, response) {
+    const album = request.sharedAlbum;
+    return response.status(200).json({
+        album,
+        total: (images[album] || []).length,
+        expiresAt: request.shareEntry.expiresAt || null
+    });
+});
+
+app.get("/api/share/:token/thumbnails", requireShareToken, async function (request, response) {
+    const start_idx = parseInt(request.query.start_idx, 10) || 0;
+    const end_idx = parseInt(request.query.end_idx, 10) || 10;
+    const album = request.sharedAlbum;
+    const encodedToken = encodeURIComponent(request.params.token);
+
+    const items = await buildThumbnailMetadata(
+        album,
+        start_idx,
+        end_idx,
+        (filename) => `/api/share/${encodedToken}/thumbnail/${encodeURIComponent(filename)}`
+    );
+    return response.status(200).json(items);
+});
+
+app.get("/api/share/:token/thumbnail/:filename", requireShareToken, function (request, response) {
+    return serveThumbnail(request, response, request.sharedAlbum, request.params.filename);
+});
+
+app.get("/api/share/:token/image", requireShareToken, function (request, response) {
+    const idx = parseInt(request.query.img_idx, 10) || 0;
+    return serveSingleImage(request, response, request.sharedAlbum, idx);
+});
+
+app.get("/api/share/:token/video", requireShareToken, function (request, response) {
+    const idx = Number.parseInt(request.query.img_idx, 10);
+    return serveVideo(request, response, request.sharedAlbum, idx);
+});
+
+app.get("/api/share/:token/download-image", requireShareToken, function (request, response) {
+    const idx = Number.parseInt(request.query.img_idx, 10);
+    return serveDownloadImage(request, response, request.sharedAlbum, idx);
+});
+
+app.get("/api/share/:token/download-album", requireShareToken, function (request, response) {
+    return serveDownloadAlbum(request, response, request.sharedAlbum);
+});
+
 // Start the server on the given port
 app.listen(port, async function () {
     images = await LoadImages();
+    await loadShares();
     console.log(`hosting server on port: ${port}`);
 });
