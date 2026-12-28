@@ -15,7 +15,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Photos">
     <link rel="stylesheet" href="css/tokens.css?v=3">
-    <link rel="stylesheet" href="css/style.css?v=5">
+    <link rel="stylesheet" href="css/style.css?v=6">
 </head>
 <body>
     <header class="site-header">
@@ -166,6 +166,21 @@
                     </div>
                 </div>
 
+                <div id="upload-progress" class="upload-progress" hidden>
+                    <p id="upload-progress-label" class="upload-progress-label" aria-live="polite"></p>
+                    <div
+                        id="upload-progress-track"
+                        class="upload-progress-track"
+                        role="progressbar"
+                        aria-valuemin="0"
+                        aria-valuemax="100"
+                        aria-valuenow="0"
+                        aria-labelledby="upload-progress-label"
+                    >
+                        <div id="upload-progress-fill" class="upload-progress-fill"></div>
+                    </div>
+                </div>
+
                 <div class="modal-actions">
                     <button id="upload-cancel-btn" class="btn-secondary" type="button">Cancel</button>
                     <button id="upload-submit-btn" class="btn-primary" type="submit">Upload media</button>
@@ -209,6 +224,6 @@
         </div>
     </div>
 
-    <script src="js/script.js?v=6"></script>
+    <script src="js/script.js?v=7"></script>
 </body>
 </html>

@@ -48,6 +48,10 @@ const uploadFileCount = document.getElementById("upload-file-count");
 const uploadFileList = document.getElementById("upload-file-list");
 const uploadClearFilesBtn = document.getElementById("upload-clear-files");
 const uploadSubmitBtn = document.getElementById("upload-submit-btn");
+const uploadProgressEl = document.getElementById("upload-progress");
+const uploadProgressLabel = document.getElementById("upload-progress-label");
+const uploadProgressTrack = document.getElementById("upload-progress-track");
+const uploadProgressFill = document.getElementById("upload-progress-fill");
 
 // Delete confirmation modal elements
 const deleteModal = document.getElementById("delete-modal");
@@ -69,6 +73,7 @@ let totalImages = 0;
 let currentGlobalIndex = 0;
 let lastFocusedThumb = null;
 let selectedUploadFiles = [];
+let activeUploadXhr = null;
 let isRotating = false;
 let mediaMetaByIndex = new Map();
 let lightboxLoadToken = 0;
@@ -761,8 +766,37 @@ function setUploadFiles(fileList) {
     renderSelectedFiles();
 }
 
+function resetUploadProgress() {
+    uploadProgressEl.hidden = true;
+    uploadProgressEl.classList.remove("is-processing");
+    uploadProgressLabel.textContent = "";
+    uploadProgressTrack.setAttribute("aria-valuenow", "0");
+    uploadProgressFill.style.transform = "scaleX(0)";
+}
+
+function setUploadProcessing() {
+    uploadProgressTrack.setAttribute("aria-valuenow", "100");
+    uploadProgressFill.style.transform = "scaleX(1)";
+    uploadProgressEl.classList.add("is-processing");
+    uploadProgressLabel.textContent = "Processing...";
+}
+
+function setUploadFormBusy(busy) {
+    uploadSubmitBtn.disabled = busy;
+    uploadAlbumSelect.disabled = busy;
+    newAlbumInput.disabled = busy;
+    uploadFileInput.disabled = busy;
+    uploadClearFilesBtn.disabled = busy;
+    uploadDropzone.classList.toggle("is-disabled", busy);
+    uploadSubmitBtn.textContent = busy
+        ? `Uploading (${selectedUploadFiles.length})...`
+        : "Upload media";
+}
+
 function openUploadModal() {
     clearUploadError();
+    resetUploadProgress();
+    setUploadFormBusy(false);
     newAlbumInput.value = "";
     uploadFileInput.value = "";
     selectedUploadFiles = [];
@@ -779,6 +813,13 @@ function openUploadModal() {
 }
 
 function closeUploadModal() {
+    if (activeUploadXhr) {
+        const xhr = activeUploadXhr;
+        activeUploadXhr = null;
+        xhr.abort();
+    }
+    resetUploadProgress();
+    setUploadFormBusy(false);
     if (uploadModal.hidden) return;
     uploadModal.hidden = true;
     updateBodyScrollLock();
@@ -804,6 +845,7 @@ uploadClearFilesBtn.addEventListener("click", () => {
 });
 
 uploadDropzone.addEventListener("dragover", (event) => {
+    if (activeUploadXhr) return;
     event.preventDefault();
     uploadDropzone.classList.add("is-dragover");
 });
@@ -815,6 +857,7 @@ uploadDropzone.addEventListener("dragleave", () => {
 uploadDropzone.addEventListener("drop", (event) => {
     event.preventDefault();
     uploadDropzone.classList.remove("is-dragover");
+    if (activeUploadXhr) return;
     if (event.dataTransfer && event.dataTransfer.files.length > 0) {
         setUploadFiles(event.dataTransfer.files);
     }
@@ -824,8 +867,9 @@ uploadModal.addEventListener("click", (event) => {
     if (event.target === uploadModal) closeUploadModal();
 });
 
-uploadForm.addEventListener("submit", async (event) => {
+uploadForm.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (activeUploadXhr) return;
     clearUploadError();
 
     const creatingNew = uploadAlbumSelect.value === NEW_ALBUM_VALUE;
@@ -852,24 +896,66 @@ uploadForm.addEventListener("submit", async (event) => {
         formData.append("photos", file);
     });
 
-    uploadSubmitBtn.disabled = true;
-    uploadCancelBtn.disabled = true;
-    uploadSubmitBtn.textContent = `Uploading (${selectedUploadFiles.length})...`;
+    const MB = 1024 * 1024;
+    const totalBytes = selectedUploadFiles.reduce((sum, file) => sum + file.size, 0);
 
-    try {
-        const response = await fetch("/api/upload", {
-            method: "POST",
-            body: formData
-        });
+    setUploadFormBusy(true);
+    uploadProgressEl.classList.remove("is-processing");
+    uploadProgressTrack.setAttribute("aria-valuenow", "0");
+    uploadProgressFill.style.transform = "scaleX(0)";
+    uploadProgressLabel.textContent = totalBytes > 0
+        ? `Uploading 0% (0.0 / ${(totalBytes / MB).toFixed(1)} MB)`
+        : "Uploading 0%";
+    uploadProgressEl.hidden = false;
 
-        const data = await response.json().catch(() => ({}));
+    const xhr = new XMLHttpRequest();
+    activeUploadXhr = xhr;
+    xhr.open("POST", "/api/upload");
 
-        if (response.status === 401) {
+    xhr.upload.onprogress = (progressEvent) => {
+        if (xhr !== activeUploadXhr) return;
+        if (progressEvent.lengthComputable && progressEvent.total > 0) {
+            const ratio = Math.min(1, Math.max(0, progressEvent.loaded / progressEvent.total));
+            const pct = Math.round(ratio * 100);
+            uploadProgressTrack.setAttribute("aria-valuenow", String(pct));
+            uploadProgressFill.style.transform = `scaleX(${ratio})`;
+            if (progressEvent.loaded >= progressEvent.total) {
+                setUploadProcessing();
+            } else {
+                const loadedMb = (progressEvent.loaded / MB).toFixed(1);
+                const totalMb = (progressEvent.total / MB).toFixed(1);
+                uploadProgressLabel.textContent = `Uploading ${pct}% (${loadedMb} / ${totalMb} MB)`;
+            }
+        } else {
+            const loadedMb = (progressEvent.loaded / MB).toFixed(1);
+            uploadProgressLabel.textContent = `Uploading (${loadedMb} MB)...`;
+        }
+    };
+
+    xhr.upload.onload = () => {
+        if (xhr !== activeUploadXhr) return;
+        setUploadProcessing();
+    };
+
+    xhr.onload = async () => {
+        if (xhr !== activeUploadXhr) return;
+        activeUploadXhr = null;
+
+        let data = {};
+        try {
+            data = JSON.parse(xhr.responseText || "{}");
+        } catch {
+            // Non-JSON response falls through to generic error message
+        }
+
+        if (xhr.status === 401) {
             window.location.href = "/";
             return;
         }
 
-        if (!response.ok) {
+        if (xhr.status < 200 || xhr.status >= 300) {
+            resetUploadProgress();
+            setUploadFormBusy(false);
             showUploadError(data.message || "Upload failed. Please try again.");
             return;
         }
@@ -877,14 +963,25 @@ uploadForm.addEventListener("submit", async (event) => {
         page = 0;
         closeUploadModal();
         await refreshAlbums(data.album || albumName);
-    } catch (error) {
-        console.error("Upload request failed:", error);
+    };
+
+    xhr.onerror = () => {
+        if (xhr !== activeUploadXhr) return;
+        activeUploadXhr = null;
+        resetUploadProgress();
+        setUploadFormBusy(false);
         showUploadError("Could not reach the server. Please try again.");
-    } finally {
-        uploadSubmitBtn.disabled = false;
-        uploadCancelBtn.disabled = false;
-        uploadSubmitBtn.textContent = "Upload media";
-    }
+    };
+
+    xhr.onabort = () => {
+        if (xhr === activeUploadXhr) {
+            activeUploadXhr = null;
+        }
+        resetUploadProgress();
+        setUploadFormBusy(false);
+    };
+
+    xhr.send(formData);
 });
 
 /* High-Friction Delete Confirmation Modal */
