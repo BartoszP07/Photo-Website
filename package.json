@@ -4,6 +4,7 @@
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
     "express-session": "^1.19.0",
+    "multer": "^2.5.0",
     "sharp": "^0.34.5"
   },
   "scripts": {

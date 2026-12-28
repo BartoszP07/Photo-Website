@@ -1,30 +1,28 @@
-
-
-// For the server sending the images/videos, I want to send n amount of videos at a time
-// The client should request n amount of images between 2 indexes, so idx to idx + n
-// The server should already have all the images loaded but not sent, so only send the correct images based on the index
-
 // Import modules
 const express = require("express");
 const session = require("express-session");
 const path = require("path");
+const os = require("os");
 const fs = require("fs/promises");
 const cors = require("cors");
 const sharp = require("sharp");
+const multer = require("multer");
+
 // Make express app
 const app = express();
 
 // Use global variables from .env file
 require("dotenv").config();
-const port = process.env.HOST_PORT;
+const port = process.env.HOST_PORT || 3000;
+const IMGS_DIR = path.resolve(__dirname, "imgs");
 
 // Use the static files in the client folder
-app.use(express.static(path.join(__dirname, "..", "client"), {index: false}));
-app.use("/imgs", express.static(path.join(__dirname, "imgs")));
+app.use(express.static(path.join(__dirname, "..", "client"), { index: false }));
+app.use("/imgs", express.static(IMGS_DIR));
 app.use(express.json());
 app.use(cors());
 app.use(session({
-    secret: process.env.SESSION_SECRET,
+    secret: process.env.SESSION_SECRET || "dev-session-secret",
     resave: false,
     saveUninitialized: false,
     cookie: {
@@ -36,203 +34,370 @@ app.use(session({
 // Dictionary for all images
 let images = {};
 let albums = [];
-// Specify valid files
-const valid_img_files = [".jpg", ".jpeg", ".png", ".JPG", ".JPEG", ".PNG"];
+
+// Specify valid files (lowercase extensions)
+const valid_img_files = [".jpg", ".jpeg", ".png"];
 const valid_vid_files = [".mp4", ".mov"];
+const valid_media_files = [...valid_img_files, ...valid_vid_files];
+
+// Multer temp upload config (streams to OS temp dir to avoid buffering large files in RAM)
+const upload = multer({
+    dest: os.tmpdir(),
+    limits: {
+        fileSize: 100 * 1024 * 1024, // 100 MB per file
+        files: 50
+    }
+});
+
+function requireAuth(request, response, next) {
+    if (!request.session || !request.session.isLoggedIn) {
+        return response.status(401).json({ message: "Authentication required" });
+    }
+    next();
+}
+
+function isValidExtension(filename, allowedExts) {
+    const ext = path.extname(filename).toLowerCase();
+    return allowedExts.includes(ext);
+}
+
+function sanitizeAlbumName(rawName) {
+    if (typeof rawName !== "string") return null;
+    const trimmed = rawName.trim();
+    if (!trimmed || trimmed.length > 80) return null;
+    if (trimmed === "." || trimmed === "..") return null;
+    if (/[<>:"/\\|?*\x00-\x1f]/.test(trimmed)) return null;
+    return trimmed;
+}
+
+function sanitizeFilename(rawName) {
+    const base = path.basename(rawName || "").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim();
+    if (!base || base === "." || base === "..") return null;
+    if (!isValidExtension(base, valid_media_files)) return null;
+    return base;
+}
+
+function resolveInsideImgs(...segments) {
+    const resolved = path.resolve(IMGS_DIR, ...segments);
+    const relative = path.relative(IMGS_DIR, resolved);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+        return null;
+    }
+    return resolved;
+}
+
+async function getUniqueFilePath(dirPath, filename) {
+    const ext = path.extname(filename);
+    const stem = path.basename(filename, ext);
+    let candidate = filename;
+    let counter = 1;
+
+    while (true) {
+        const fullPath = path.join(dirPath, candidate);
+        try {
+            await fs.access(fullPath);
+            candidate = `${stem} (${counter})${ext}`;
+            counter += 1;
+        } catch {
+            return { fullPath, filename: candidate };
+        }
+    }
+}
 
 // Check login
-app.post("/api/login", function(request, response) {
+app.post("/api/login", function (request, response) {
     const { username, password } = request.body;
 
-    if (username === "admin" && password == "bart-site"){
+    if (username === "admin" && password == "bart-site") {
         request.session.isLoggedIn = true;
-        response.status(200).json({ message: "Logged in successfully" }); 
-    }
-    else{
+        response.status(200).json({ message: "Logged in successfully" });
+    } else {
         response.status(401).json({ message: "Invalid username or password!" });
     }
 });
 
 // Send the starting website page, the login page
-app.get("/", function(request, response){
-    response.sendFile(path.join(__dirname,".." ,"client", "login.html"));
+app.get("/", function (request, response) {
+    response.sendFile(path.join(__dirname, "..", "client", "login.html"));
 });
 
 // Send the user to the photo gallery
-app.get("/gallery", function(request, response){
-
-    if (!request.session.isLoggedIn){
+app.get("/gallery", function (request, response) {
+    if (!request.session.isLoggedIn) {
         return response.redirect("/");
     }
-    response.sendFile(path.join(__dirname,".." ,"client", "index.html"));
+    response.sendFile(path.join(__dirname, "..", "client", "index.html"));
 });
 
 // Function to load all images
 async function LoadImages() {
-    let imgs = {};
-    const dir_path = path.join(__dirname, "imgs/");
-    
+    const imgs = {};
+    const foundAlbums = [];
+
     try {
-        const items = await fs.readdir(dir_path);
-        albums = items;
+        await fs.mkdir(IMGS_DIR, { recursive: true });
+        const items = await fs.readdir(IMGS_DIR);
+
         for (const item of items) {
-            const new_path = path.join(dir_path, item);
-            
-            // 3. Get the stats to check what this item is
+            const new_path = path.join(IMGS_DIR, item);
             const stats = await fs.stat(new_path);
-            
+
             if (stats.isDirectory()) {
-                let folder_imgs = [];
-                
-                const all_files = await fs.readdir(new_path); 
-                
-                for (let file of all_files) {
-                    const lower_file = file.toLowerCase();
-                    
-                    if (valid_img_files.some(file_ext => lower_file.includes(file_ext))) {
+                foundAlbums.push(item);
+                const folder_imgs = [];
+                const all_files = await fs.readdir(new_path);
+
+                for (const file of all_files) {
+                    if (isValidExtension(file, valid_img_files)) {
                         folder_imgs.push(`imgs/${item}/${file}`);
                     }
                 }
-                
-                if (folder_imgs.length > 0) {
-                    imgs[item] = folder_imgs;
-                }
+
+                imgs[item] = folder_imgs;
             }
         }
-        
+
+        albums = foundAlbums;
         return imgs;
-        
     } catch (error) {
         console.log("Failed to load images:", error);
-        return {}; // Return an empty object (not an array) so the frontend doesn't crash
+        albums = [];
+        return {};
     }
 }
 
-// SYNTAX FOR PARAMETERS: ?variable=1&variable=2& ...
-
-// get method for getting a single full sized image
-app.get("/api/get-single-image", async function(request, response){
+// Get a single full sized image
+app.get("/api/get-single-image", async function (request, response) {
     try {
-        const idx = parseInt(request.query.img_idx) || 0;
+        const idx = parseInt(request.query.img_idx, 10) || 0;
         const album = request.query.album_name;
-        
-        const image_url = images[album][idx];
-        if (!image_url) {
+
+        if (!album || !images[album] || !images[album][idx]) {
             return response.status(404).send("Image index out of bounds");
         }
 
-        const filename = image_url.split('/').pop();
-        const image_path = path.join(__dirname, "imgs", album, filename);
-        response.type("image/webp");
-        if (valid_img_files.some(file_ext => image_path.includes(file_ext))){
-            // Use Sharp to dynamically resize
+        const image_url = images[album][idx];
+        const filename = image_url.split("/").pop();
+        const image_path = resolveInsideImgs(album, filename);
+        if (!image_path) {
+            return response.status(400).send("Invalid image path");
+        }
+
+        if (isValidExtension(image_path, valid_img_files)) {
+            response.type("image/webp");
             sharp(image_path)
                 .resize({
                     width: 1920,
                     height: 1080,
-                    fit: 'inside', // Shrinks to fit within 1920x1080 WITHOUT cropping
-                    withoutEnlargement: true // If the image is smaller than 1080p, leave it alone
+                    fit: "inside",
+                    withoutEnlargement: true
                 })
-                .webp({ quality: 80 }) // Compress
+                .webp({ quality: 80 })
                 .pipe(response);
+        } else {
+            response.status(400).send("Not a valid image type");
         }
-        response.status(200);
-            
     } catch (error) {
         console.error("Single image error:", error);
-        // Use 500 for server errors instead of 404
-        response.status(500).send("Couldn't load image"); 
+        response.status(500).send("Couldn't load image");
     }
 });
 
-// App get method for sending the required images
-app.get("/api/get-thumbnails", function(request, response) {
-    const start_idx = parseInt(request.query.start_idx) || 0;
-    const end_idx = parseInt(request.query.end_idx) || 10;
+// Get thumbnail URLs for a slice of an album
+app.get("/api/get-thumbnails", function (request, response) {
+    const start_idx = parseInt(request.query.start_idx, 10) || 0;
+    const end_idx = parseInt(request.query.end_idx, 10) || 10;
     const album = request.query.album_name;
 
-    // Check if the album exists
     if (!album || !images[album]) {
         return response.status(404).send("Album not found");
     }
-    // Get the chunk to send to the client
+
     const chunk = images[album].slice(start_idx, end_idx);
-    // Get the thumbnails
-    const thumbnail_urls = chunk.map(img => {
-        const filename = img.split('/').pop();
-        return `/api/thumbnail/${album}/${filename}`;
+    const thumbnail_urls = chunk.map((img) => {
+        const filename = img.split("/").pop();
+        return `/api/thumbnail/${encodeURIComponent(album)}/${encodeURIComponent(filename)}`;
     });
     response.status(200).json(thumbnail_urls);
 });
 
-// Api for resizing and getting thumbnails
-app.get("/api/thumbnail/:album/:filename", async function(request, response) {
+// Resize and serve a single thumbnail
+app.get("/api/thumbnail/:album/:filename", async function (request, response) {
     const album = request.params.album;
     const filename = request.params.filename;
-    
-    // 4. THE PATH FIX: Stitch the album folder back into the C-drive path
-    const image_path = path.join(__dirname, "imgs", album, filename);
-    
+    const image_path = resolveInsideImgs(album, filename);
+
+    if (!image_path) {
+        return response.status(400).send("Invalid path");
+    }
+
     try {
         await fs.access(image_path);
-        
-        // 5. Check if it's a valid image before running Sharp
-        const lower_file = filename.toLowerCase();
-        if (valid_img_files.some(file_ext => lower_file.includes(file_ext))) {
+
+        if (isValidExtension(filename, valid_img_files)) {
             response.type("image/jpeg");
             sharp(image_path)
                 .resize({
                     width: 500,
-                    withoutEnlargement: false,
+                    withoutEnlargement: false
                 })
                 .jpeg({ quality: 70 })
                 .pipe(response);
         } else {
-             response.status(400).send("Not a valid image type");
-        }        
-    }
-    catch (error) {
+            response.status(400).send("Not a valid image type");
+        }
+    } catch (error) {
         console.error("Thumbnail error:", error);
         response.status(404).send("Image not found");
     }
 });
 
+// Upload one or more photos into an existing or new album
+app.post("/api/upload", requireAuth, function (request, response) {
+    upload.array("photos", 50)(request, response, async function (err) {
+        if (err) {
+            const msg = err.code === "LIMIT_FILE_SIZE"
+                ? "A file exceeded the 100 MB size limit."
+                : err.code === "LIMIT_FILE_COUNT"
+                    ? "You can upload up to 50 files at once."
+                    : err.message || "Upload failed.";
+            return response.status(400).json({ message: msg });
+        }
+
+        const files = request.files || [];
+        try {
+            const rawAlbum = request.body.new_album_name || request.body.album_name;
+            const targetAlbum = sanitizeAlbumName(rawAlbum);
+
+            if (!targetAlbum) {
+                return response.status(400).json({
+                    message: "Enter a valid album name (no slashes or special filename characters)."
+                });
+            }
+
+            if (files.length === 0) {
+                return response.status(400).json({ message: "Select at least one photo to upload." });
+            }
+
+            const albumDir = resolveInsideImgs(targetAlbum);
+            if (!albumDir) {
+                return response.status(400).json({ message: "Invalid album path." });
+            }
+
+            await fs.mkdir(albumDir, { recursive: true });
+
+            const uploaded = [];
+            const skipped = [];
+
+            for (const file of files) {
+                const safeName = sanitizeFilename(file.originalname);
+                if (!safeName || !isValidExtension(safeName, valid_img_files)) {
+                    skipped.push(file.originalname);
+                    continue;
+                }
+
+                const { fullPath, filename } = await getUniqueFilePath(albumDir, safeName);
+                await fs.copyFile(file.path, fullPath);
+                uploaded.push(filename);
+            }
+
+            images = await LoadImages();
+
+            if (uploaded.length === 0) {
+                return response.status(400).json({
+                    message: "No supported image files (.jpg, .jpeg, .png) were uploaded.",
+                    skipped
+                });
+            }
+
+            return response.status(200).json({
+                album: targetAlbum,
+                uploaded,
+                skipped,
+                total: (images[targetAlbum] || []).length
+            });
+        } catch (error) {
+            console.error("Upload error:", error);
+            return response.status(500).json({ message: "Failed to save uploaded files." });
+        } finally {
+            await Promise.all(
+                files.map((f) => fs.unlink(f.path).catch(() => {}))
+            );
+        }
+    });
+});
+
+// Permanently delete a single image (requires explicit "DELETE" confirmation)
+app.delete("/api/delete-image", requireAuth, async function (request, response) {
+    try {
+        const { album_name, img_idx, confirm } = request.body || {};
+
+        if (confirm !== "DELETE") {
+            return response.status(400).json({ message: 'Confirmation text must be "DELETE".' });
+        }
+
+        const album = sanitizeAlbumName(album_name);
+        const idx = Number.isInteger(img_idx) ? img_idx : parseInt(img_idx, 10);
+
+        if (!album || !images[album] || Number.isNaN(idx) || idx < 0 || idx >= images[album].length) {
+            return response.status(404).json({ message: "Image not found." });
+        }
+
+        const image_url = images[album][idx];
+        const filename = image_url.split("/").pop();
+        const filePath = resolveInsideImgs(album, filename);
+
+        if (!filePath) {
+            return response.status(400).json({ message: "Invalid image path." });
+        }
+
+        await fs.unlink(filePath);
+        images = await LoadImages();
+
+        return response.status(200).json({
+            deleted: filename,
+            album,
+            remaining: (images[album] || []).length
+        });
+    } catch (error) {
+        console.error("Delete image error:", error);
+        return response.status(500).json({ message: "Could not delete image." });
+    }
+});
+
 // Get the server to load the images again
-app.post("/api/reload-images", async function(request, response){
-    try{
+app.post("/api/reload-images", async function (request, response) {
+    try {
         images = await LoadImages();
         response.status(200).send("Loaded images");
-    }
-    catch (error){
+    } catch (error) {
         console.log("Error:", error);
-        response.status(404).send("Couldn't load images");
+        response.status(500).send("Couldn't load images");
     }
 });
 
 // Send the album names to the client
-app.get("/api/get-album-names", async function(request, response) {
-
-    try{
+app.get("/api/get-album-names", async function (request, response) {
+    try {
         response.status(200).json(albums);
-    }
-    catch (error){
+    } catch (error) {
         console.log(error);
         response.status(500).send("failed to get album names");
     }
 });
 
 // Send the total number of images for an album
-app.get("/api/get-total-album-images", async function(request, response){
+app.get("/api/get-total-album-images", async function (request, response) {
     const album = request.query.album_name;
-    if (!albums.includes(album)){
-        response.status(500).send("Not a valid album");
-    }
-    else{
+    if (!albums.includes(album) || !images[album]) {
+        response.status(404).send("Not a valid album");
+    } else {
         response.status(200).json(images[album].length);
     }
-})
+});
 
 // Start the server on the given port
-app.listen(port, async function() {
+app.listen(port, async function () {
+    images = await LoadImages();
     console.log(`hosting server on port: ${port}`);
 });

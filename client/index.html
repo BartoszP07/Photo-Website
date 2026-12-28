@@ -15,7 +15,10 @@
                     <span class="status-dot" aria-hidden="true"></span>
                     <h1>Photos</h1>
                 </div>
-                <span id="album-count" class="album-count" aria-live="polite"></span>
+                <div class="header-actions">
+                    <span id="album-count" class="album-count" aria-live="polite"></span>
+                    <button id="open-upload-btn" class="upload-trigger-btn" type="button">+ Upload</button>
+                </div>
             </div>
             <nav id="album-navigation-div" class="album-nav" aria-label="Albums"></nav>
         </div>
@@ -36,15 +39,21 @@
         </nav>
     </main>
 
+    <!-- Lightbox Modal -->
     <div id="img-overlay-div" class="lightbox" role="dialog" aria-modal="true" aria-label="Photo viewer" hidden>
         <div class="lightbox-bar">
             <div class="lightbox-meta">
                 <span id="lightbox-album" class="lightbox-album"></span>
                 <span id="lightbox-counter" class="lightbox-counter"></span>
             </div>
-            <button id="back-btn" class="lightbox-close" type="button" aria-label="Close viewer">
-                Close <kbd>Esc</kbd>
-            </button>
+            <div class="lightbox-actions">
+                <button id="delete-btn" class="lightbox-delete" type="button" aria-label="Delete photo">
+                    Delete
+                </button>
+                <button id="back-btn" class="lightbox-close" type="button" aria-label="Close viewer">
+                    Close <kbd>Esc</kbd>
+                </button>
+            </div>
         </div>
 
         <div id="items-overlay-div" class="lightbox-stage">
@@ -61,6 +70,100 @@
             <button class="lightbox-nav-btn lightbox-next" id="next-btn" type="button" aria-label="Next photo">
                 <span aria-hidden="true">&rarr;</span>
             </button>
+        </div>
+    </div>
+
+    <!-- Upload Modal -->
+    <div id="upload-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title" hidden>
+        <div class="modal-card">
+            <div class="modal-header">
+                <h2 id="upload-modal-title">Upload photos</h2>
+                <button id="upload-close-btn" class="modal-close-btn" type="button" aria-label="Close upload dialog">&times;</button>
+            </div>
+
+            <form id="upload-form" class="modal-form" novalidate>
+                <div id="upload-error" class="modal-alert is-error" role="alert" hidden></div>
+
+                <div class="field">
+                    <label for="upload-album-select">Destination album</label>
+                    <select id="upload-album-select" class="modal-input"></select>
+                </div>
+
+                <div id="new-album-field" class="field" hidden>
+                    <label for="new-album-input">New album name</label>
+                    <input
+                        id="new-album-input"
+                        class="modal-input"
+                        type="text"
+                        maxlength="80"
+                        autocomplete="off"
+                        placeholder="e.g. Summer 2026"
+                    >
+                </div>
+
+                <div class="field">
+                    <span class="field-label">Photos (.jpg, .jpeg, .png)</span>
+                    <label id="upload-dropzone" class="dropzone" for="upload-file-input">
+                        <input
+                            id="upload-file-input"
+                            class="sr-only"
+                            type="file"
+                            accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                            multiple
+                        >
+                        <span class="dropzone-title">Drop photos here or click to browse</span>
+                        <span class="dropzone-hint">Up to 50 images per upload</span>
+                    </label>
+
+                    <div id="upload-file-summary" class="file-summary" hidden>
+                        <div class="file-summary-bar">
+                            <span id="upload-file-count"></span>
+                            <button id="upload-clear-files" class="text-btn" type="button">Clear</button>
+                        </div>
+                        <ul id="upload-file-list" class="file-list"></ul>
+                    </div>
+                </div>
+
+                <div class="modal-actions">
+                    <button id="upload-cancel-btn" class="btn-secondary" type="button">Cancel</button>
+                    <button id="upload-submit-btn" class="btn-primary" type="submit">Upload photos</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- High-Friction Delete Confirmation Modal -->
+    <div id="delete-modal" class="modal-backdrop is-top" role="alertdialog" aria-modal="true" aria-labelledby="delete-modal-title" hidden>
+        <div class="modal-card is-danger">
+            <div class="modal-header">
+                <h2 id="delete-modal-title">Delete photo permanently?</h2>
+                <button id="delete-close-btn" class="modal-close-btn" type="button" aria-label="Cancel deletion">&times;</button>
+            </div>
+
+            <form id="delete-form" class="modal-form" novalidate>
+                <p id="delete-context" class="delete-context"></p>
+                <p class="delete-warning">This removes the file from the server permanently and cannot be undone.</p>
+
+                <div id="delete-error" class="modal-alert is-error" role="alert" hidden></div>
+
+                <div class="field">
+                    <label for="delete-confirm-input">Type <code>DELETE</code> to confirm</label>
+                    <input
+                        id="delete-confirm-input"
+                        class="modal-input"
+                        type="text"
+                        autocomplete="off"
+                        autocapitalize="characters"
+                        spellcheck="false"
+                        placeholder="DELETE"
+                    >
+                </div>
+
+                <div class="modal-actions">
+                    <button id="delete-cancel-btn" class="btn-secondary" type="button">Cancel</button>
+                    <button id="delete-confirm-btn" class="btn-danger" type="submit" disabled>Delete permanently</button>
+                </div>
+            </form>
         </div>
     </div>
 
