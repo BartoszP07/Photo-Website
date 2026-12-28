@@ -332,6 +332,7 @@ h1 {
     z-index: 50;
     display: flex;
     flex-direction: column;
+    overflow: hidden;
     background-color: var(--bg-overlay);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
@@ -437,9 +438,10 @@ h1 {
 .lightbox-stage {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    grid-template-rows: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
     gap: var(--space-3);
     padding-top: var(--space-3);
     align-items: center;
@@ -451,9 +453,12 @@ h1 {
     position: relative;
     width: 100%;
     height: 100%;
+    min-width: 0;
     min-height: 0;
-    display: grid;
-    place-items: center;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
 }
 
 .lightbox-loader {
@@ -476,6 +481,8 @@ h1 {
 #big-video {
     max-width: 100%;
     max-height: 100%;
+    min-width: 0;
+    min-height: 0;
     width: auto;
     height: auto;
     object-fit: contain;
@@ -538,8 +545,8 @@ h1 {
     }
 
     .lightbox-stage {
-        grid-template-columns: auto 1fr auto;
-        grid-template-rows: 1fr;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-rows: minmax(0, 1fr);
         gap: var(--space-4);
     }
 
