@@ -7,6 +7,7 @@ const btnDiv = document.getElementById("img-btn-div");
 const galleryStatus = document.getElementById("gallery-status");
 const albumCountEl = document.getElementById("album-count");
 const downloadAlbumBtn = document.getElementById("download-album-btn");
+const logoutBtn = document.getElementById("logout-btn");
 const albumNavDiv = document.getElementById("album-navigation-div");
 const pageNavDiv = document.getElementById("page-navigation-div");
 const pageNumberEl = document.getElementById("page-number");
@@ -248,6 +249,11 @@ async function loadThumbnails() {
             `/api/get-thumbnails?start_idx=${startIdx}&end_idx=${endIdx}&album_name=${encodedAlbum}`
         );
 
+        if (response.status === 401) {
+            window.location.href = "/";
+            return;
+        }
+
         if (!response.ok) {
             throw new Error(`Server responded with ${response.status}`);
         }
@@ -282,6 +288,10 @@ async function fetchAlbumTotal() {
     try {
         const encodedAlbum = encodeURIComponent(currentAlbum);
         const response = await fetch(`/api/get-total-album-images?album_name=${encodedAlbum}`);
+        if (response.status === 401) {
+            window.location.href = "/";
+            return;
+        }
         if (!response.ok) throw new Error(`Status ${response.status}`);
         const count = await response.json();
         totalImages = Number(count) || 0;
@@ -335,6 +345,10 @@ async function selectAlbum(albumName, selectedBtn) {
 
 async function refreshAlbums(preferredAlbum = currentAlbum) {
     const response = await fetch("/api/get-album-names");
+    if (response.status === 401) {
+        window.location.href = "/";
+        return;
+    }
     if (!response.ok) throw new Error(`Status ${response.status}`);
     const names = await response.json();
     albumNames = Array.isArray(names) ? names : [];
@@ -841,11 +855,26 @@ document.addEventListener("keydown", (event) => {
     }
 });
 
+logoutBtn.addEventListener("click", async () => {
+    logoutBtn.disabled = true;
+    try {
+        await fetch("/api/logout", { method: "POST" });
+    } catch (error) {
+        console.error("Logout request failed:", error);
+    } finally {
+        window.location.href = "/";
+    }
+});
+
 window.addEventListener("load", async () => {
     showSkeletons(12);
 
     try {
-        await fetch("/api/reload-images", { method: "POST" });
+        const reloadRes = await fetch("/api/reload-images", { method: "POST" });
+        if (reloadRes.status === 401) {
+            window.location.href = "/";
+            return;
+        }
     } catch (error) {
         console.error("Failed to reload images:", error);
     }

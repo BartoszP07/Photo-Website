@@ -1,6 +1,7 @@
 // Import modules
 const express = require("express");
 const session = require("express-session");
+const crypto = require("crypto");
 const path = require("path");
 const os = require("os");
 const fs = require("fs/promises");
@@ -16,10 +17,12 @@ const app = express();
 require("dotenv").config();
 const port = process.env.SERVER_PORT || process.env.HOST_PORT || 3000;
 const IMGS_DIR = path.resolve(__dirname, "imgs");
+const isProduction = process.env.NODE_ENV === "production";
+
+app.set("trust proxy", 1);
 
 // Use the static files in the client folder
 app.use(express.static(path.join(__dirname, "..", "client"), { index: false }));
-app.use("/imgs", express.static(IMGS_DIR));
 app.use(express.json());
 app.use(cors());
 app.use(session({
@@ -27,10 +30,13 @@ app.use(session({
     resave: false,
     saveUninitialized: false,
     cookie: {
-        secure: false,
+        httpOnly: true,
+        sameSite: "lax",
+        secure: isProduction,
         maxAge: 1000 * 60 * 60 * 24 // expire in 24 Hrs
     }
 }));
+app.use("/imgs", requireAuth, express.static(IMGS_DIR));
 
 // Dictionary for all images
 let images = {};
@@ -56,6 +62,13 @@ function requireAuth(request, response, next) {
         return response.status(401).json({ message: "Authentication required" });
     }
     next();
+}
+
+function safeEqual(a, b) {
+    if (typeof a !== "string" || typeof b !== "string") return false;
+    const hashA = crypto.createHash("sha256").update(a).digest();
+    const hashB = crypto.createHash("sha256").update(b).digest();
+    return crypto.timingSafeEqual(hashA, hashB);
 }
 
 function isValidExtension(filename, allowedExts) {
@@ -108,14 +121,43 @@ async function getUniqueFilePath(dirPath, filename) {
 
 // Check login
 app.post("/api/login", function (request, response) {
-    const { username, password } = request.body;
+    const { username, password } = request.body || {};
+    const expectedUser = process.env.ADMIN_USERNAME;
+    const expectedPass = process.env.ADMIN_PASSWORD;
 
-    if (username === "admin" && password == "bart-site") {
-        request.session.isLoggedIn = true;
-        response.status(200).json({ message: "Logged in successfully" });
+    if (!expectedUser || !expectedPass) {
+        console.error("ADMIN_USERNAME or ADMIN_PASSWORD is not configured in .env");
+        return response.status(503).json({ message: "Authentication is not configured on the server." });
+    }
+
+    if (safeEqual(username, expectedUser) && safeEqual(password, expectedPass)) {
+        request.session.regenerate((err) => {
+            if (err) {
+                console.error("Session regenerate error:", err);
+                return response.status(500).json({ message: "Could not establish session." });
+            }
+            request.session.isLoggedIn = true;
+            response.status(200).json({ message: "Logged in successfully" });
+        });
     } else {
         response.status(401).json({ message: "Invalid username or password!" });
     }
+});
+
+// Log out and destroy session
+app.post("/api/logout", function (request, response) {
+    request.session.destroy((err) => {
+        if (err) {
+            console.error("Logout error:", err);
+            return response.status(500).json({ message: "Could not log out." });
+        }
+        response.clearCookie("connect.sid", {
+            httpOnly: true,
+            sameSite: "lax",
+            secure: isProduction
+        });
+        return response.status(200).json({ message: "Logged out successfully" });
+    });
 });
 
 // Send the starting website page, the login page
@@ -169,7 +211,7 @@ async function LoadImages() {
 }
 
 // Get a single full sized image
-app.get("/api/get-single-image", async function (request, response) {
+app.get("/api/get-single-image", requireAuth, async function (request, response) {
     try {
         const idx = parseInt(request.query.img_idx, 10) || 0;
         const album = request.query.album_name;
@@ -299,7 +341,7 @@ app.get("/api/download-album", requireAuth, async function (request, response) {
 });
 
 // Get thumbnail URLs for a slice of an album
-app.get("/api/get-thumbnails", function (request, response) {
+app.get("/api/get-thumbnails", requireAuth, function (request, response) {
     const start_idx = parseInt(request.query.start_idx, 10) || 0;
     const end_idx = parseInt(request.query.end_idx, 10) || 10;
     const album = request.query.album_name;
@@ -319,7 +361,7 @@ app.get("/api/get-thumbnails", function (request, response) {
 });
 
 // Resize and serve a single thumbnail
-app.get("/api/thumbnail/:album/:filename", async function (request, response) {
+app.get("/api/thumbnail/:album/:filename", requireAuth, async function (request, response) {
     const album = request.params.album;
     const filename = request.params.filename;
     const image_path = resolveInsideImgs(album, filename);
@@ -525,7 +567,7 @@ app.delete("/api/delete-image", requireAuth, async function (request, response) 
 });
 
 // Get the server to load the images again
-app.post("/api/reload-images", async function (request, response) {
+app.post("/api/reload-images", requireAuth, async function (request, response) {
     try {
         images = await LoadImages();
         response.status(200).send("Loaded images");
@@ -536,7 +578,7 @@ app.post("/api/reload-images", async function (request, response) {
 });
 
 // Send the album names to the client
-app.get("/api/get-album-names", async function (request, response) {
+app.get("/api/get-album-names", requireAuth, async function (request, response) {
     try {
         response.status(200).json(albums);
     } catch (error) {
@@ -546,7 +588,7 @@ app.get("/api/get-album-names", async function (request, response) {
 });
 
 // Send the total number of images for an album
-app.get("/api/get-total-album-images", async function (request, response) {
+app.get("/api/get-total-album-images", requireAuth, async function (request, response) {
     const album = request.query.album_name;
     if (!albums.includes(album) || !images[album]) {
         response.status(404).send("Not a valid album");
