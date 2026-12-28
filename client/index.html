@@ -15,7 +15,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Photos">
     <link rel="stylesheet" href="css/tokens.css?v=3">
-    <link rel="stylesheet" href="css/style.css?v=6">
+    <link rel="stylesheet" href="css/style.css?v=7">
 </head>
 <body>
     <header class="site-header">
@@ -45,6 +45,7 @@
 
     <main class="gallery-main">
         <div id="gallery-status" class="gallery-status" role="status" aria-live="polite" hidden></div>
+        <div id="albums-grid" class="albums-grid" hidden></div>
         <div id="img-btn-div" class="photo-grid"></div>
 
         <nav id="page-navigation-div" class="pagination" aria-label="Pagination" hidden>
@@ -224,6 +225,56 @@
         </div>
     </div>
 
-    <script src="js/script.js?v=7"></script>
+    <!-- Rename Album Modal -->
+    <div id="rename-album-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="rename-album-title" hidden>
+        <div class="modal-card">
+            <div class="modal-header">
+                <h2 id="rename-album-title">Rename album</h2>
+                <button id="rename-album-close-btn" class="modal-close-btn" type="button" aria-label="Close rename dialog">&times;</button>
+            </div>
+
+            <form id="rename-album-form" class="modal-form" novalidate>
+                <div id="rename-album-error" class="modal-alert is-error" role="alert" hidden></div>
+
+                <div class="field">
+                    <label for="rename-album-input">Album name</label>
+                    <input
+                        id="rename-album-input"
+                        class="modal-input"
+                        type="text"
+                        maxlength="80"
+                        autocomplete="off"
+                    >
+                </div>
+
+                <div class="modal-actions">
+                    <button id="rename-album-cancel-btn" class="btn-secondary" type="button">Cancel</button>
+                    <button id="rename-album-submit-btn" class="btn-primary" type="submit">Save name</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Delete Empty Album Confirmation Modal -->
+    <div id="delete-album-modal" class="modal-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="delete-album-title" hidden>
+        <div class="modal-card is-danger">
+            <div class="modal-header">
+                <h2 id="delete-album-title">Delete empty album?</h2>
+                <button id="delete-album-close-btn" class="modal-close-btn" type="button" aria-label="Cancel album deletion">&times;</button>
+            </div>
+
+            <form id="delete-album-form" class="modal-form" novalidate>
+                <p id="delete-album-context" class="delete-context"></p>
+                <div id="delete-album-error" class="modal-alert is-error" role="alert" hidden></div>
+
+                <div class="modal-actions">
+                    <button id="delete-album-cancel-btn" class="btn-secondary" type="button">Cancel</button>
+                    <button id="delete-album-confirm-btn" class="btn-danger" type="submit">Delete album</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script src="js/script.js?v=8"></script>
 </body>
 </html>

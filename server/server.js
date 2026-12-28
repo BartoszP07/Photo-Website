@@ -905,6 +905,156 @@ app.post("/api/reload-images", requireAuth, async function (request, response) {
     }
 });
 
+// Get album metadata (name, item count, cover thumbnail URL)
+app.get("/api/albums", requireAuth, async function (request, response) {
+    try {
+        const list = albums.map((name) => {
+            const items = images[name] || [];
+            let coverUrl = null;
+            if (items.length > 0) {
+                const filename = items[0].split("/").pop();
+                const version = imageVersions.get(`${name}/${filename}`);
+                const query = version ? `?v=${version}` : "";
+                coverUrl = `/api/thumbnail/${encodeURIComponent(name)}/${encodeURIComponent(filename)}${query}`;
+            }
+            return {
+                name,
+                count: items.length,
+                coverUrl
+            };
+        });
+        response.status(200).json(list);
+    } catch (error) {
+        console.error("Failed to get albums metadata:", error);
+        response.status(500).json({ message: "Could not load albums." });
+    }
+});
+
+// Rename an existing album directory
+app.post("/api/rename-album", requireAuth, async function (request, response) {
+    try {
+        const { old_name, new_name } = request.body || {};
+        const oldName = sanitizeAlbumName(old_name);
+        const newName = sanitizeAlbumName(new_name);
+
+        if (!oldName || !newName) {
+            return response.status(400).json({
+                message: "Enter a valid album name (no slashes or special filename characters)."
+            });
+        }
+
+        if (oldName === newName) {
+            return response.status(400).json({ message: "New album name must be different." });
+        }
+
+        const oldDir = resolveInsideImgs(oldName);
+        const newDir = resolveInsideImgs(newName);
+        if (!oldDir || !newDir) {
+            return response.status(400).json({ message: "Invalid album path." });
+        }
+
+        let oldStats;
+        try {
+            oldStats = await fs.stat(oldDir);
+        } catch (error) {
+            if (error && error.code === "ENOENT") {
+                return response.status(404).json({ message: "Album not found." });
+            }
+            throw error;
+        }
+        if (!oldStats.isDirectory()) {
+            return response.status(404).json({ message: "Album not found." });
+        }
+
+        if (oldName.toLowerCase() !== newName.toLowerCase()) {
+            let exists = false;
+            try {
+                await fs.access(newDir);
+                exists = true;
+            } catch {
+                exists = false;
+            }
+            if (exists) {
+                return response.status(409).json({ message: "An album with that name already exists." });
+            }
+        }
+
+        await fs.rename(oldDir, newDir);
+
+        const oldPrefix = `${oldName}/`;
+        for (const [key, value] of Array.from(imageVersions.entries())) {
+            if (key.startsWith(oldPrefix)) {
+                imageVersions.delete(key);
+                imageVersions.set(`${newName}/${key.slice(oldPrefix.length)}`, value);
+            }
+        }
+        for (const [key, value] of Array.from(videoDurations.entries())) {
+            if (key.startsWith(oldPrefix)) {
+                videoDurations.delete(key);
+                videoDurations.set(`${newName}/${key.slice(oldPrefix.length)}`, value);
+            }
+        }
+
+        images = await LoadImages();
+
+        return response.status(200).json({
+            old_name: oldName,
+            new_name: newName
+        });
+    } catch (error) {
+        console.error("Rename album error:", error);
+        return response.status(500).json({ message: "Could not rename album." });
+    }
+});
+
+// Delete an empty album directory
+app.delete("/api/delete-album", requireAuth, async function (request, response) {
+    try {
+        const { album_name } = request.body || {};
+        const album = sanitizeAlbumName(album_name);
+
+        if (!album) {
+            return response.status(400).json({ message: "Invalid album name." });
+        }
+
+        const albumDir = resolveInsideImgs(album);
+        if (!albumDir) {
+            return response.status(400).json({ message: "Invalid album path." });
+        }
+
+        let stats;
+        try {
+            stats = await fs.stat(albumDir);
+        } catch (error) {
+            if (error && error.code === "ENOENT") {
+                return response.status(404).json({ message: "Album not found." });
+            }
+            throw error;
+        }
+        if (!stats.isDirectory()) {
+            return response.status(404).json({ message: "Album not found." });
+        }
+
+        const entries = await fs.readdir(albumDir);
+        if (entries.length > 0) {
+            return response.status(409).json({
+                message: "Only empty albums can be deleted."
+            });
+        }
+
+        await fs.rmdir(albumDir);
+        images = await LoadImages();
+
+        return response.status(200).json({ deleted: album });
+    } catch (error) {
+        if (error && (error.code === "ENOTEMPTY" || error.code === "EEXIST")) {
+            return response.status(409).json({ message: "Only empty albums can be deleted." });
+        }
+        console.error("Delete album error:", error);
+        return response.status(500).json({ message: "Could not delete album." });
+    }
+});
+
 // Send the album names to the client
 app.get("/api/get-album-names", requireAuth, async function (request, response) {
     try {

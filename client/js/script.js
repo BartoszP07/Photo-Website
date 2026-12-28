@@ -4,6 +4,7 @@ const VALID_IMG_EXTS = [".jpg", ".jpeg", ".png"];
 const VALID_VID_EXTS = [".mp4", ".mov"];
 
 const btnDiv = document.getElementById("img-btn-div");
+const albumsGrid = document.getElementById("albums-grid");
 const galleryStatus = document.getElementById("gallery-status");
 const albumCountEl = document.getElementById("album-count");
 const downloadAlbumBtn = document.getElementById("download-album-btn");
@@ -66,14 +67,37 @@ const deleteErrorEl = document.getElementById("delete-error");
 const deleteConfirmInput = document.getElementById("delete-confirm-input");
 const deleteConfirmBtn = document.getElementById("delete-confirm-btn");
 
+// Rename album modal elements
+const renameAlbumModal = document.getElementById("rename-album-modal");
+const renameAlbumCloseBtn = document.getElementById("rename-album-close-btn");
+const renameAlbumCancelBtn = document.getElementById("rename-album-cancel-btn");
+const renameAlbumForm = document.getElementById("rename-album-form");
+const renameAlbumErrorEl = document.getElementById("rename-album-error");
+const renameAlbumInput = document.getElementById("rename-album-input");
+const renameAlbumSubmitBtn = document.getElementById("rename-album-submit-btn");
+
+// Delete empty album modal elements
+const deleteAlbumModal = document.getElementById("delete-album-modal");
+const deleteAlbumCloseBtn = document.getElementById("delete-album-close-btn");
+const deleteAlbumCancelBtn = document.getElementById("delete-album-cancel-btn");
+const deleteAlbumForm = document.getElementById("delete-album-form");
+const deleteAlbumContextEl = document.getElementById("delete-album-context");
+const deleteAlbumErrorEl = document.getElementById("delete-album-error");
+const deleteAlbumConfirmBtn = document.getElementById("delete-album-confirm-btn");
+
+let albumsData = [];
 let albumNames = [];
 let albumButtons = [];
+let allAlbumsBtn = null;
+let isAlbumsOverview = false;
 let currentAlbum = "";
 let page = 0; // 0-based internal page index
 let totalPages = 1;
 let totalImages = 0;
 let currentGlobalIndex = 0;
 let lastFocusedThumb = null;
+let targetAlbumForAction = "";
+let lastActionTrigger = null;
 let selectedUploadFiles = [];
 let activeUploadXhr = null;
 let isRotating = false;
@@ -167,7 +191,11 @@ function createDownloadIconSvg(size = 16) {
 }
 
 function updateBodyScrollLock() {
-    const anyModalOpen = !lightbox.hidden || !uploadModal.hidden || !deleteModal.hidden;
+    const anyModalOpen = !lightbox.hidden
+        || !uploadModal.hidden
+        || !deleteModal.hidden
+        || !renameAlbumModal.hidden
+        || !deleteAlbumModal.hidden;
     document.body.classList.toggle("lightbox-open", anyModalOpen);
 }
 
@@ -196,6 +224,15 @@ function showSkeletons(count = 12) {
 }
 
 function updatePaginationUI() {
+    if (isAlbumsOverview) {
+        pageNavDiv.hidden = true;
+        downloadAlbumBtn.hidden = true;
+        downloadAlbumBtn.removeAttribute("href");
+        const count = albumsData.length;
+        albumCountEl.textContent = count === 1 ? "1 album" : `${count} albums`;
+        return;
+    }
+
     totalPages = Math.max(1, Math.ceil(totalImages / PAGE_SIZE));
     if (page >= totalPages) page = totalPages - 1;
 
@@ -384,18 +421,29 @@ async function fetchAlbumTotal() {
 function renderAlbumButtons() {
     albumNavDiv.textContent = "";
     albumButtons = [];
+    allAlbumsBtn = null;
 
     if (albumNames.length === 0) {
         return;
     }
 
     const fragment = document.createDocumentFragment();
+
+    allAlbumsBtn = document.createElement("button");
+    allAlbumsBtn.type = "button";
+    allAlbumsBtn.textContent = "All Albums";
+    allAlbumsBtn.className = "album-nav-btn";
+    allAlbumsBtn.setAttribute("aria-pressed", isAlbumsOverview ? "true" : "false");
+    if (isAlbumsOverview) allAlbumsBtn.classList.add("selected");
+    allAlbumsBtn.addEventListener("click", openAlbumsOverview);
+    fragment.appendChild(allAlbumsBtn);
+
     albumNames.forEach((name) => {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.textContent = name;
         btn.className = "album-nav-btn";
-        const isSelected = name === currentAlbum;
+        const isSelected = !isAlbumsOverview && name === currentAlbum;
         btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
         if (isSelected) btn.classList.add("selected");
 
@@ -406,12 +454,141 @@ function renderAlbumButtons() {
     albumNavDiv.appendChild(fragment);
 }
 
-async function selectAlbum(albumName, selectedBtn) {
-    if (albumName === currentAlbum) return;
+function renderAlbumsOverview() {
+    btnDiv.hidden = true;
+    btnDiv.textContent = "";
+    albumsGrid.textContent = "";
+    hideStatus();
 
+    if (albumsData.length === 0) {
+        albumsGrid.hidden = true;
+        showStatus("No albums found yet. Click + Upload to add your first photos or videos.");
+        return;
+    }
+
+    albumsGrid.hidden = false;
+    const fragment = document.createDocumentFragment();
+
+    albumsData.forEach((album) => {
+        const card = document.createElement("article");
+        card.className = "album-card";
+
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "album-card-open";
+        openBtn.setAttribute("aria-label", `Open album ${album.name}`);
+
+        const cover = document.createElement("div");
+        cover.className = "album-card-cover";
+
+        if (album.coverUrl) {
+            const img = document.createElement("img");
+            img.src = album.coverUrl;
+            img.alt = `${album.name} cover`;
+            img.loading = "lazy";
+            img.decoding = "async";
+            img.onerror = () => {
+                cover.textContent = "";
+                const fallback = document.createElement("span");
+                fallback.className = "album-card-empty";
+                fallback.textContent = "No preview";
+                cover.appendChild(fallback);
+            };
+            cover.appendChild(img);
+        } else {
+            const emptyLabel = document.createElement("span");
+            emptyLabel.className = "album-card-empty";
+            emptyLabel.textContent = "Empty album";
+            cover.appendChild(emptyLabel);
+        }
+
+        const meta = document.createElement("div");
+        meta.className = "album-card-meta";
+
+        const title = document.createElement("span");
+        title.className = "album-card-title";
+        title.textContent = album.name;
+
+        const count = document.createElement("span");
+        count.className = "album-card-count";
+        count.textContent = album.count === 1 ? "1 item" : `${album.count} items`;
+
+        meta.append(title, count);
+        openBtn.append(cover, meta);
+        openBtn.addEventListener("click", () => selectAlbum(album.name));
+
+        const actions = document.createElement("div");
+        actions.className = "album-card-actions";
+
+        const renameBtn = document.createElement("button");
+        renameBtn.type = "button";
+        renameBtn.className = "album-action-btn";
+        renameBtn.textContent = "Rename";
+        renameBtn.setAttribute("aria-label", `Rename album ${album.name}`);
+        renameBtn.addEventListener("click", () => openRenameAlbumModal(album.name, renameBtn));
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "album-action-btn is-danger";
+        delBtn.textContent = "Delete";
+        delBtn.setAttribute("aria-label", `Delete empty album ${album.name}`);
+        if (album.count > 0) {
+            delBtn.disabled = true;
+            delBtn.title = "Empty this album before deleting";
+        } else {
+            delBtn.title = "Delete empty album";
+            delBtn.addEventListener("click", () => openDeleteAlbumModal(album.name, delBtn));
+        }
+
+        actions.append(renameBtn, delBtn);
+        card.append(openBtn, actions);
+        fragment.appendChild(card);
+    });
+
+    albumsGrid.appendChild(fragment);
+}
+
+async function fetchAlbumsData() {
+    const response = await fetch("/api/albums");
+    if (response.status === 401) {
+        window.location.href = "/";
+        return false;
+    }
+    if (!response.ok) throw new Error(`Status ${response.status}`);
+    const list = await response.json();
+    albumsData = Array.isArray(list) ? list : [];
+    albumNames = albumsData.map((a) => a.name);
+    return true;
+}
+
+async function openAlbumsOverview() {
+    isAlbumsOverview = true;
+    try {
+        const ok = await fetchAlbumsData();
+        if (!ok) return;
+    } catch (error) {
+        console.error("Failed to refresh albums:", error);
+    }
+    renderAlbumButtons();
+    updatePaginationUI();
+    renderAlbumsOverview();
+    scrollTopPage();
+}
+
+async function selectAlbum(albumName, selectedBtn) {
+    if (!isAlbumsOverview && albumName === currentAlbum) return;
+
+    isAlbumsOverview = false;
+    albumsGrid.hidden = true;
+    btnDiv.hidden = false;
     page = 0;
     currentAlbum = albumName;
     mediaMetaByIndex.clear();
+
+    if (allAlbumsBtn) {
+        allAlbumsBtn.classList.remove("selected");
+        allAlbumsBtn.setAttribute("aria-pressed", "false");
+    }
 
     albumButtons.forEach((btn) => {
         const isSelected = btn === selectedBtn || btn.textContent === albumName;
@@ -423,18 +600,15 @@ async function selectAlbum(albumName, selectedBtn) {
     await loadThumbnails();
 }
 
-async function refreshAlbums(preferredAlbum = currentAlbum) {
-    const response = await fetch("/api/get-album-names");
-    if (response.status === 401) {
-        window.location.href = "/";
-        return;
-    }
-    if (!response.ok) throw new Error(`Status ${response.status}`);
-    const names = await response.json();
-    albumNames = Array.isArray(names) ? names : [];
+async function refreshAlbums(preferredAlbum = currentAlbum, stayInOverview = isAlbumsOverview) {
+    const ok = await fetchAlbumsData();
+    if (!ok) return;
 
     if (albumNames.length === 0) {
         currentAlbum = "";
+        isAlbumsOverview = false;
+        albumsGrid.hidden = true;
+        btnDiv.hidden = false;
         mediaMetaByIndex.clear();
         renderAlbumButtons();
         updatePaginationUI();
@@ -444,8 +618,18 @@ async function refreshAlbums(preferredAlbum = currentAlbum) {
     }
 
     currentAlbum = albumNames.includes(preferredAlbum) ? preferredAlbum : albumNames[0];
+    isAlbumsOverview = Boolean(stayInOverview);
     mediaMetaByIndex.clear();
     renderAlbumButtons();
+
+    if (isAlbumsOverview) {
+        updatePaginationUI();
+        renderAlbumsOverview();
+        return;
+    }
+
+    albumsGrid.hidden = true;
+    btnDiv.hidden = false;
     await fetchAlbumTotal();
     await loadThumbnails();
 }
@@ -966,7 +1150,7 @@ uploadForm.addEventListener("submit", (event) => {
 
         page = 0;
         closeUploadModal();
-        await refreshAlbums(data.album || albumName);
+        await refreshAlbums(data.album || albumName, false);
     };
 
     xhr.onerror = () => {
@@ -1091,6 +1275,177 @@ deleteForm.addEventListener("submit", async (event) => {
         deleteCancelBtn.disabled = false;
         deleteConfirmBtn.textContent = "Delete permanently";
         deleteConfirmBtn.disabled = deleteConfirmInput.value !== "DELETE";
+    }
+});
+
+/* Rename & Delete Empty Album Modals */
+function showRenameAlbumError(message) {
+    renameAlbumErrorEl.textContent = message;
+    renameAlbumErrorEl.hidden = false;
+}
+
+function clearRenameAlbumError() {
+    renameAlbumErrorEl.textContent = "";
+    renameAlbumErrorEl.hidden = true;
+}
+
+function openRenameAlbumModal(albumName, triggerEl) {
+    targetAlbumForAction = albumName;
+    lastActionTrigger = triggerEl || null;
+    clearRenameAlbumError();
+    renameAlbumInput.value = albumName;
+    renameAlbumSubmitBtn.disabled = false;
+    renameAlbumSubmitBtn.textContent = "Save name";
+    renameAlbumModal.hidden = false;
+    updateBodyScrollLock();
+    renameAlbumInput.focus();
+    renameAlbumInput.select();
+}
+
+function closeRenameAlbumModal() {
+    if (renameAlbumModal.hidden) return;
+    renameAlbumModal.hidden = true;
+    updateBodyScrollLock();
+    if (lastActionTrigger && document.contains(lastActionTrigger)) {
+        lastActionTrigger.focus();
+    }
+}
+
+renameAlbumCloseBtn.addEventListener("click", closeRenameAlbumModal);
+renameAlbumCancelBtn.addEventListener("click", closeRenameAlbumModal);
+renameAlbumInput.addEventListener("input", clearRenameAlbumError);
+renameAlbumModal.addEventListener("click", (event) => {
+    if (event.target === renameAlbumModal) closeRenameAlbumModal();
+});
+
+renameAlbumForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    clearRenameAlbumError();
+
+    const newName = renameAlbumInput.value.trim();
+    if (!newName) {
+        showRenameAlbumError("Enter a new album name.");
+        renameAlbumInput.focus();
+        return;
+    }
+    if (newName === targetAlbumForAction) {
+        closeRenameAlbumModal();
+        return;
+    }
+
+    renameAlbumSubmitBtn.disabled = true;
+    renameAlbumCancelBtn.disabled = true;
+    renameAlbumSubmitBtn.textContent = "Saving...";
+
+    try {
+        const response = await fetch("/api/rename-album", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                old_name: targetAlbumForAction,
+                new_name: newName
+            })
+        });
+
+        const data = await response.json().catch(() => ({}));
+
+        if (response.status === 401) {
+            window.location.href = "/";
+            return;
+        }
+
+        if (!response.ok) {
+            showRenameAlbumError(data.message || "Could not rename album.");
+            return;
+        }
+
+        const preferred = currentAlbum === targetAlbumForAction ? (data.new_name || newName) : currentAlbum;
+        closeRenameAlbumModal();
+        await refreshAlbums(preferred, isAlbumsOverview);
+    } catch (error) {
+        console.error("Rename album request failed:", error);
+        showRenameAlbumError("Could not reach the server. Please try again.");
+    } finally {
+        renameAlbumSubmitBtn.disabled = false;
+        renameAlbumCancelBtn.disabled = false;
+        renameAlbumSubmitBtn.textContent = "Save name";
+    }
+});
+
+function showDeleteAlbumError(message) {
+    deleteAlbumErrorEl.textContent = message;
+    deleteAlbumErrorEl.hidden = false;
+}
+
+function clearDeleteAlbumError() {
+    deleteAlbumErrorEl.textContent = "";
+    deleteAlbumErrorEl.hidden = true;
+}
+
+function openDeleteAlbumModal(albumName, triggerEl) {
+    targetAlbumForAction = albumName;
+    lastActionTrigger = triggerEl || null;
+    clearDeleteAlbumError();
+    deleteAlbumContextEl.textContent = `Delete empty album "${albumName}"?`;
+    deleteAlbumConfirmBtn.disabled = false;
+    deleteAlbumConfirmBtn.textContent = "Delete album";
+    deleteAlbumModal.hidden = false;
+    updateBodyScrollLock();
+    deleteAlbumCancelBtn.focus();
+}
+
+function closeDeleteAlbumModal() {
+    if (deleteAlbumModal.hidden) return;
+    deleteAlbumModal.hidden = true;
+    updateBodyScrollLock();
+    if (lastActionTrigger && document.contains(lastActionTrigger)) {
+        lastActionTrigger.focus();
+    }
+}
+
+deleteAlbumCloseBtn.addEventListener("click", closeDeleteAlbumModal);
+deleteAlbumCancelBtn.addEventListener("click", closeDeleteAlbumModal);
+deleteAlbumModal.addEventListener("click", (event) => {
+    if (event.target === deleteAlbumModal) closeDeleteAlbumModal();
+});
+
+deleteAlbumForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    clearDeleteAlbumError();
+
+    deleteAlbumConfirmBtn.disabled = true;
+    deleteAlbumCancelBtn.disabled = true;
+    deleteAlbumConfirmBtn.textContent = "Deleting...";
+
+    try {
+        const response = await fetch("/api/delete-album", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ album_name: targetAlbumForAction })
+        });
+
+        const data = await response.json().catch(() => ({}));
+
+        if (response.status === 401) {
+            window.location.href = "/";
+            return;
+        }
+
+        if (!response.ok) {
+            showDeleteAlbumError(data.message || "Could not delete album.");
+            return;
+        }
+
+        const preferred = currentAlbum === targetAlbumForAction ? "" : currentAlbum;
+        closeDeleteAlbumModal();
+        await refreshAlbums(preferred, isAlbumsOverview);
+    } catch (error) {
+        console.error("Delete album request failed:", error);
+        showDeleteAlbumError("Could not reach the server. Please try again.");
+    } finally {
+        deleteAlbumConfirmBtn.disabled = false;
+        deleteAlbumCancelBtn.disabled = false;
+        deleteAlbumConfirmBtn.textContent = "Delete album";
     }
 });
 
@@ -1245,6 +1600,16 @@ document.addEventListener("keydown", (event) => {
     // Handle topmost modal first
     if (!deleteModal.hidden) {
         if (event.key === "Escape") closeDeleteModal();
+        return;
+    }
+
+    if (!deleteAlbumModal.hidden) {
+        if (event.key === "Escape") closeDeleteAlbumModal();
+        return;
+    }
+
+    if (!renameAlbumModal.hidden) {
+        if (event.key === "Escape") closeRenameAlbumModal();
         return;
     }
 
