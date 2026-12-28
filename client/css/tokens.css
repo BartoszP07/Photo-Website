@@ -5,6 +5,7 @@
     --bg-canvas: oklch(0.14 0.012 255);
     --bg-surface: oklch(0.18 0.014 255);
     --bg-raised: oklch(0.22 0.016 255);
+    --bg-hover: oklch(0.28 0.018 255);
     --bg-overlay: oklch(0.10 0.010 255 / 0.94);
 
     /* Borders */
