@@ -13,7 +13,7 @@ const app = express();
 
 // Use global variables from .env file
 require("dotenv").config();
-const port = process.env.HOST_PORT || 3000;
+const port = process.env.SERVER_PORT || process.env.HOST_PORT || 3000;
 const IMGS_DIR = path.resolve(__dirname, "imgs");
 
 // Use the static files in the client folder
