@@ -660,7 +660,20 @@ async function serveDownloadAlbum(request, response, album) {
         return response.status(404).send("No downloadable media in album");
     }
 
+    let estimatedSize = 22;
+    const statsList = await Promise.all(
+        filesToZip.map(({ filePath }) => fs.stat(filePath).catch(() => null))
+    );
+    for (let i = 0; i < filesToZip.length; i++) {
+        const st = statsList[i];
+        if (st) {
+            // store: true ZIP adds local + central headers per entry (~100B + 2x filename)
+            estimatedSize += st.size + 100 + Buffer.byteLength(filesToZip[i].filename) * 2;
+        }
+    }
+
     response.setHeader("Cache-Control", "no-store");
+    response.setHeader("X-Estimated-Size", String(estimatedSize));
     response.attachment(`${album}.zip`);
 
     // store: true avoids wasting CPU re-compressing already-compressed JPEGs/PNGs

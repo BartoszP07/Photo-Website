@@ -292,6 +292,47 @@ h1 {
     display: none;
 }
 
+.album-download-bar {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin-bottom: var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-step);
+}
+
+.album-download-bar[hidden] {
+    display: none;
+}
+
+.album-download-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-3);
+}
+
+.album-download-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-shrink: 0;
+}
+
+.album-download-save-btn {
+    min-height: 36px;
+    padding: 0 var(--space-3);
+    font-size: 0.9375rem;
+}
+
+.album-download-save-btn[hidden] {
+    display: none;
+}
+
 .selection-count {
     font-family: var(--font-display);
     font-size: 1rem;

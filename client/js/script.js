@@ -15,6 +15,12 @@ const galleryStatus = document.getElementById("gallery-status");
 const albumCountEl = document.getElementById("album-count");
 const selectModeBtn = document.getElementById("select-mode-btn");
 const downloadAlbumBtn = document.getElementById("download-album-btn");
+const albumDownloadBar = document.getElementById("album-download-bar");
+const albumDownloadLabel = document.getElementById("album-download-label");
+const albumDownloadTrack = document.getElementById("album-download-track");
+const albumDownloadFill = document.getElementById("album-download-fill");
+const albumDownloadSaveBtn = document.getElementById("album-download-save-btn");
+const albumDownloadCancelBtn = document.getElementById("album-download-cancel-btn");
 const logoutBtn = document.getElementById("logout-btn");
 const selectionBar = document.getElementById("selection-bar");
 const selectionCountEl = document.getElementById("selection-count");
@@ -150,6 +156,268 @@ let lastSelectedIndex = null;
 let pendingDeleteIndices = null;
 let isBulkDownloading = false;
 let isSharingMedia = false;
+let albumDownloadController = null;
+let pendingAlbumShare = null;
+
+// shortcut: caps in-memory iOS direct-to-Photos share to avoid Safari tab OOM; larger albums fall back to ZIP
+const IOS_DIRECT_SHARE_MAX_ITEMS = 60;
+const IOS_DIRECT_SHARE_MAX_BYTES = 300 * 1024 * 1024;
+
+function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
+    if (bytes < 1024 * 1024) {
+        return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    }
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function triggerBlobDownload(blob, filename) {
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+}
+
+function setAlbumDownloadProgress(percent, label, options = {}) {
+    const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+    albumDownloadBar.hidden = false;
+    albumDownloadLabel.textContent = label;
+    albumDownloadTrack.setAttribute("aria-valuenow", String(clamped));
+    albumDownloadFill.style.transform = `scaleX(${clamped / 100})`;
+    albumDownloadSaveBtn.hidden = !options.showSaveBtn;
+    if (options.saveLabel) {
+        albumDownloadSaveBtn.textContent = options.saveLabel;
+    }
+    albumDownloadCancelBtn.textContent = options.cancelLabel || "Cancel";
+}
+
+function resetAlbumDownloadBar() {
+    if (albumDownloadController) {
+        albumDownloadController.abort();
+        albumDownloadController = null;
+    }
+    pendingAlbumShare = null;
+    albumDownloadBar.hidden = true;
+    albumDownloadSaveBtn.hidden = true;
+    albumDownloadFill.style.transform = "scaleX(0)";
+    albumDownloadTrack.setAttribute("aria-valuenow", "0");
+    downloadAlbumBtn.classList.remove("is-busy");
+    downloadAlbumBtn.removeAttribute("aria-busy");
+}
+
+async function tryNativeShareFiles(files) {
+    if (typeof navigator.share !== "function" || typeof navigator.canShare !== "function") {
+        return "unsupported";
+    }
+    if (!navigator.canShare({ files })) {
+        return "unsupported";
+    }
+    try {
+        await navigator.share({ files });
+        return "shared";
+    } catch (error) {
+        if (error && error.name === "AbortError") {
+            return "cancelled";
+        }
+        if (error && error.name === "NotAllowedError") {
+            return "needs-gesture";
+        }
+        return "failed";
+    }
+}
+
+async function downloadAlbumForIOS(album, count, signal) {
+    if (count <= 0 || count > IOS_DIRECT_SHARE_MAX_ITEMS) {
+        return { fallbackToZip: true };
+    }
+    if (typeof navigator.share !== "function" || typeof navigator.canShare !== "function") {
+        return { fallbackToZip: true };
+    }
+
+    const files = new Array(count);
+    let completed = 0;
+    let totalBytes = 0;
+    let nextIdx = 0;
+    let exceededLimit = false;
+
+    setAlbumDownloadProgress(0, `Preparing "${album}" — 0 / ${count} (0%)`);
+
+    async function worker() {
+        while (nextIdx < count && !exceededLimit) {
+            const idx = nextIdx++;
+            const response = await fetch(getImageDownloadUrl(album, idx), { signal });
+            if (response.status === 401 && !IS_SHARE_MODE) {
+                window.location.href = "/";
+                throw new Error("AUTH_REDIRECT");
+            }
+            if (!response.ok) {
+                throw new Error(`Status ${response.status}`);
+            }
+
+            const blob = await response.blob();
+            totalBytes += blob.size;
+            if (totalBytes > IOS_DIRECT_SHARE_MAX_BYTES) {
+                exceededLimit = true;
+                return;
+            }
+
+            const fallbackName = blob.type && blob.type.startsWith("video/")
+                ? `video-${idx + 1}.mp4`
+                : `photo-${idx + 1}.jpg`;
+            const filename = getFilenameFromResponse(response, fallbackName);
+            files[idx] = new File([blob], filename, { type: blob.type || "image/jpeg" });
+
+            completed += 1;
+            const pct = Math.round((completed / count) * 100);
+            setAlbumDownloadProgress(pct, `Preparing "${album}" — ${completed} / ${count} (${pct}%)`);
+        }
+    }
+
+    const concurrency = Math.min(4, count);
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+    if (exceededLimit) {
+        return { fallbackToZip: true };
+    }
+
+    const shareResult = await tryNativeShareFiles(files);
+    if (shareResult === "shared" || shareResult === "cancelled") {
+        resetAlbumDownloadBar();
+        return { handled: true };
+    }
+    if (shareResult === "needs-gesture") {
+        pendingAlbumShare = { files };
+        const noun = files.length === 1 ? "item" : "items";
+        setAlbumDownloadProgress(
+            100,
+            `Ready — ${files.length} ${noun} from "${album}"`,
+            { showSaveBtn: true, saveLabel: `Save ${files.length} to Photos`, cancelLabel: "Dismiss" }
+        );
+        return { handled: true };
+    }
+
+    return { fallbackToZip: true };
+}
+
+async function downloadAlbumZipWithProgress(album, url, signal) {
+    setAlbumDownloadProgress(0, `Starting download of "${album}"...`);
+
+    const response = await fetch(url, { signal });
+    if (response.status === 401 && !IS_SHARE_MODE) {
+        window.location.href = "/";
+        return;
+    }
+    if (!response.ok) {
+        throw new Error(`Server responded with ${response.status}`);
+    }
+
+    const estimatedSize = Number(response.headers.get("x-estimated-size"))
+        || Number(response.headers.get("content-length"))
+        || 0;
+    const filename = getFilenameFromResponse(response, `${album}.zip`);
+
+    let blob;
+    let received = 0;
+
+    if (response.body && typeof response.body.getReader === "function") {
+        const reader = response.body.getReader();
+        const chunks = [];
+        let lastUpdate = 0;
+
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            chunks.push(value);
+            received += value.byteLength;
+
+            const now = performance.now();
+            if (now - lastUpdate >= 60) {
+                lastUpdate = now;
+                if (estimatedSize > 0) {
+                    const pct = Math.min(99, Math.round((received / estimatedSize) * 100));
+                    setAlbumDownloadProgress(
+                        pct,
+                        `Downloading "${album}" — ${pct}% (${formatBytes(received)} / ${formatBytes(estimatedSize)})`
+                    );
+                } else {
+                    setAlbumDownloadProgress(50, `Downloading "${album}" — ${formatBytes(received)}`);
+                }
+            }
+        }
+        blob = new Blob(chunks, { type: "application/zip" });
+    } else {
+        blob = await response.blob();
+        received = blob.size;
+    }
+
+    if (isIOSDevice()) {
+        const zipFile = new File([blob], filename, { type: "application/zip" });
+        const shareResult = await tryNativeShareFiles([zipFile]);
+        if (shareResult === "shared" || shareResult === "cancelled") {
+            resetAlbumDownloadBar();
+            return;
+        }
+        if (shareResult === "needs-gesture") {
+            pendingAlbumShare = { files: [zipFile], fallbackBlob: blob, fallbackFilename: filename };
+            setAlbumDownloadProgress(
+                100,
+                `Ready — "${album}.zip" (${formatBytes(received)})`,
+                { showSaveBtn: true, saveLabel: "Save album ZIP", cancelLabel: "Dismiss" }
+            );
+            return;
+        }
+    }
+
+    setAlbumDownloadProgress(100, `Downloaded "${album}" (${formatBytes(received)})`, { cancelLabel: "Dismiss" });
+    triggerBlobDownload(blob, filename);
+    setTimeout(() => {
+        if (!albumDownloadController && !pendingAlbumShare) {
+            albumDownloadBar.hidden = true;
+        }
+    }, 2500);
+}
+
+async function handleAlbumDownloadClick(event) {
+    event.preventDefault();
+    if (!currentAlbum || totalImages <= 0 || albumDownloadController) return;
+
+    const album = currentAlbum;
+    const count = totalImages;
+    const url = getAlbumDownloadUrl(album);
+    const controller = new AbortController();
+    albumDownloadController = controller;
+    pendingAlbumShare = null;
+    downloadAlbumBtn.classList.add("is-busy");
+    downloadAlbumBtn.setAttribute("aria-busy", "true");
+
+    try {
+        if (isIOSDevice()) {
+            const iosResult = await downloadAlbumForIOS(album, count, controller.signal);
+            if (iosResult.handled) {
+                return;
+            }
+        }
+
+        await downloadAlbumZipWithProgress(album, url, controller.signal);
+    } catch (error) {
+        if (error && (error.name === "AbortError" || error.message === "AUTH_REDIRECT")) {
+            return;
+        }
+        console.error("Album download failed:", error);
+        resetAlbumDownloadBar();
+        showStatus("Could not download album. Please try again.", true);
+    } finally {
+        if (albumDownloadController === controller) {
+            albumDownloadController = null;
+        }
+        downloadAlbumBtn.classList.remove("is-busy");
+        downloadAlbumBtn.removeAttribute("aria-busy");
+    }
+}
 
 function isIOSDevice() {
     return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
@@ -2162,6 +2430,19 @@ backBtn.addEventListener("click", closeLightbox);
 rotateLeftBtn.addEventListener("click", () => rotateCurrentImage(-90));
 rotateRightBtn.addEventListener("click", () => rotateCurrentImage(90));
 downloadImgBtn.addEventListener("click", (event) => handleMediaDownloadClick(event, downloadImgBtn));
+downloadAlbumBtn.addEventListener("click", handleAlbumDownloadClick);
+albumDownloadCancelBtn.addEventListener("click", resetAlbumDownloadBar);
+albumDownloadSaveBtn.addEventListener("click", async () => {
+    if (!pendingAlbumShare) return;
+    const { files, fallbackBlob, fallbackFilename } = pendingAlbumShare;
+    const shareResult = await tryNativeShareFiles(files);
+    if (shareResult === "shared" || shareResult === "cancelled") {
+        resetAlbumDownloadBar();
+    } else if (fallbackBlob && fallbackFilename) {
+        triggerBlobDownload(fallbackBlob, fallbackFilename);
+        resetAlbumDownloadBar();
+    }
+});
 prevPageBtn.addEventListener("click", prevPage);
 nextPageBtn.addEventListener("click", nextPage);
 
