@@ -2,19 +2,56 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Photos — Sign in</title>
+    <link rel="stylesheet" href="css/tokens.css">
     <link rel="stylesheet" href="css/login.css">
-    <title>Photos</title>
 </head>
 <body>
-    <h1>Login</h1>
-    <form id="login-form">
-        <p>Please login to continue</p>
-        <input class="form-input" type="text" id="username" placeholder="Username" required>
-        <input class="form-input" type="password" id="password" placeholder="Password" required>
-        <button id="login-btn">Submit</button>
-    </form>
-    
+    <main class="login-shell">
+        <div class="login-card">
+            <header class="login-header">
+                <span class="status-dot" aria-hidden="true"></span>
+                <h1>Photos</h1>
+                <p class="login-subtitle">Sign in to view the archive.</p>
+            </header>
+
+            <form id="login-form" novalidate>
+                <div id="login-error" class="form-error" role="alert" hidden></div>
+
+                <div class="field">
+                    <label for="username">Username</label>
+                    <input
+                        class="form-input"
+                        type="text"
+                        id="username"
+                        name="username"
+                        autocomplete="username"
+                        autocapitalize="none"
+                        spellcheck="false"
+                        placeholder="Enter username"
+                        required
+                    >
+                </div>
+
+                <div class="field">
+                    <label for="password">Password</label>
+                    <input
+                        class="form-input"
+                        type="password"
+                        id="password"
+                        name="password"
+                        autocomplete="current-password"
+                        placeholder="Enter password"
+                        required
+                    >
+                </div>
+
+                <button id="login-btn" type="submit">Sign in</button>
+            </form>
+        </div>
+    </main>
+
     <script src="js/login.js"></script>
 </body>
 </html>

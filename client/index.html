@@ -2,35 +2,66 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Photos</title>
+    <link rel="stylesheet" href="css/tokens.css">
     <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-
-    <!-- Buttons added in script.js -->
-    <h1> Photos </h1>
-    <div id="album-navigation-div"></div>
-    <div id="img-btn-div"></div> 
-    <div id="page-navigation-div">
-        <button class="change-page-btn" id="prev-page-btn"><</button>
-        <p id="page-number">Page : 0 / 0</p>
-        <button class="change-page-btn" id="next-page-btn">></button>
-    </div>
-
-    <div id="img-overlay-div" style="display:none">
-
-        
-        <div id="items-overlay-div">
-            <button class="change-img-btn" id="prev-btn"><</button>
-
-            <img id="big-image" src="" alt="image of something">
-            <video id="big-video" src="" alt="video of something" style="display:none;"></video>
-
-            <button class="change-img-btn" id="next-btn">></button>
+    <header class="site-header">
+        <div class="header-inner">
+            <div class="brand-row">
+                <div class="brand">
+                    <span class="status-dot" aria-hidden="true"></span>
+                    <h1>Photos</h1>
+                </div>
+                <span id="album-count" class="album-count" aria-live="polite"></span>
+            </div>
+            <nav id="album-navigation-div" class="album-nav" aria-label="Albums"></nav>
         </div>
-        <button id="back-btn">RETURN</button>
-        
+    </header>
+
+    <main class="gallery-main">
+        <div id="gallery-status" class="gallery-status" role="status" aria-live="polite" hidden></div>
+        <div id="img-btn-div" class="photo-grid"></div>
+
+        <nav id="page-navigation-div" class="pagination" aria-label="Pagination" hidden>
+            <button class="page-btn" id="prev-page-btn" type="button" aria-label="Previous page">
+                <span aria-hidden="true">&larr;</span> Prev
+            </button>
+            <p id="page-number" class="page-readout" aria-live="polite">Page 1 / 1</p>
+            <button class="page-btn" id="next-page-btn" type="button" aria-label="Next page">
+                Next <span aria-hidden="true">&rarr;</span>
+            </button>
+        </nav>
+    </main>
+
+    <div id="img-overlay-div" class="lightbox" role="dialog" aria-modal="true" aria-label="Photo viewer" hidden>
+        <div class="lightbox-bar">
+            <div class="lightbox-meta">
+                <span id="lightbox-album" class="lightbox-album"></span>
+                <span id="lightbox-counter" class="lightbox-counter"></span>
+            </div>
+            <button id="back-btn" class="lightbox-close" type="button" aria-label="Close viewer">
+                Close <kbd>Esc</kbd>
+            </button>
+        </div>
+
+        <div id="items-overlay-div" class="lightbox-stage">
+            <button class="lightbox-nav-btn lightbox-prev" id="prev-btn" type="button" aria-label="Previous photo">
+                <span aria-hidden="true">&larr;</span>
+            </button>
+
+            <div class="lightbox-media">
+                <div id="lightbox-loader" class="lightbox-loader" hidden>Loading...</div>
+                <img id="big-image" src="" alt="Selected photo">
+                <video id="big-video" src="" controls hidden></video>
+            </div>
+
+            <button class="lightbox-nav-btn lightbox-next" id="next-btn" type="button" aria-label="Next photo">
+                <span aria-hidden="true">&rarr;</span>
+            </button>
+        </div>
     </div>
 
     <script src="js/script.js"></script>
