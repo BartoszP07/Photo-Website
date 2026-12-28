@@ -267,6 +267,36 @@ async function getUniqueFilePath(dirPath, filename) {
     }
 }
 
+function resolveSelectedMedia(albumName, rawIndices) {
+    const album = sanitizeAlbumName(albumName);
+    if (!album || !images[album]) {
+        return { error: { status: 404, message: "Album not found." } };
+    }
+    if (!Array.isArray(rawIndices) || rawIndices.length === 0) {
+        return { error: { status: 400, message: "Select at least one item." } };
+    }
+
+    const seen = new Set();
+    const items = [];
+    for (const raw of rawIndices) {
+        const idx = Number.isInteger(raw) ? raw : Number.parseInt(raw, 10);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= images[album].length) {
+            return { error: { status: 400, message: "One or more selected items could not be found." } };
+        }
+        if (seen.has(idx)) continue;
+        seen.add(idx);
+
+        const filename = images[album][idx].split("/").pop();
+        const filePath = resolveInsideImgs(album, filename);
+        if (!filePath || !isValidExtension(filePath, valid_media_files)) {
+            return { error: { status: 400, message: "Invalid media path." } };
+        }
+        items.push({ idx, filename, filePath });
+    }
+
+    return { album, items };
+}
+
 // Check login
 app.post("/api/login", function (request, response) {
     const { username, password } = request.body || {};
@@ -598,6 +628,163 @@ app.get("/api/download-album", requireAuth, async function (request, response) {
         if (!response.headersSent) {
             response.status(500).send("Could not finalize album archive");
         }
+    }
+});
+
+// Stream selected original full-sized images and videos as a ZIP archive
+app.post("/api/download-selected", requireAuth, async function (request, response) {
+    const { album_name, indices } = request.body || {};
+    const resolved = resolveSelectedMedia(album_name, indices);
+    if (resolved.error) {
+        return response.status(resolved.error.status).json({ message: resolved.error.message });
+    }
+
+    const { album, items } = resolved;
+    for (const { filePath } of items) {
+        try {
+            await fs.access(filePath);
+        } catch {
+            return response.status(404).json({ message: "One or more selected files were not found." });
+        }
+    }
+
+    response.setHeader("Cache-Control", "no-store");
+    response.attachment(`${album}-selected.zip`);
+
+    const archive = new ZipArchive({ store: true });
+
+    response.on("close", () => {
+        if (!response.writableEnded) {
+            archive.abort();
+        }
+    });
+
+    archive.on("warning", (err) => {
+        if (err.code !== "ENOENT") {
+            console.error("Selected archive warning:", err);
+        }
+    });
+
+    archive.on("error", (err) => {
+        console.error("Selected archive error:", err);
+        if (!response.headersSent) {
+            response.status(500).json({ message: "Could not create ZIP archive." });
+        } else {
+            response.destroy(err);
+        }
+    });
+
+    archive.pipe(response);
+
+    for (const { filePath, filename } of items) {
+        archive.file(filePath, { name: filename });
+    }
+
+    try {
+        await archive.finalize();
+    } catch (error) {
+        console.error("Selected finalize error:", error);
+        if (!response.headersSent) {
+            response.status(500).json({ message: "Could not finalize ZIP archive." });
+        }
+    }
+});
+
+// Move selected media files to another existing or new album
+app.post("/api/move-images", requireAuth, async function (request, response) {
+    try {
+        const { source_album, target_album, new_album_name, indices } = request.body || {};
+        const resolved = resolveSelectedMedia(source_album, indices);
+        if (resolved.error) {
+            return response.status(resolved.error.status).json({ message: resolved.error.message });
+        }
+
+        const { album: sourceAlbum, items } = resolved;
+        const targetAlbum = sanitizeAlbumName(new_album_name || target_album);
+        if (!targetAlbum) {
+            return response.status(400).json({
+                message: "Enter a valid destination album name (no slashes or special filename characters)."
+            });
+        }
+
+        if (targetAlbum === sourceAlbum) {
+            return response.status(400).json({ message: "Choose a different destination album." });
+        }
+
+        const targetDir = resolveInsideImgs(targetAlbum);
+        if (!targetDir) {
+            return response.status(400).json({ message: "Invalid destination album path." });
+        }
+
+        await fs.mkdir(targetDir, { recursive: true });
+
+        const moved = [];
+        for (const { filename, filePath } of items) {
+            const { fullPath: destPath, filename: destFilename } = await getUniqueFilePath(targetDir, filename);
+            const verifiedDest = resolveInsideImgs(targetAlbum, destFilename);
+            if (!verifiedDest) {
+                return response.status(400).json({ message: "Invalid destination path." });
+            }
+
+            await fs.rename(filePath, verifiedDest);
+            const oldKey = `${sourceAlbum}/${filename}`;
+            if (imageVersions.has(oldKey)) {
+                imageVersions.set(`${targetAlbum}/${destFilename}`, imageVersions.get(oldKey));
+                imageVersions.delete(oldKey);
+            }
+            invalidateVideoDuration(sourceAlbum, filename);
+            await invalidateThumbnailCache(sourceAlbum, filename);
+            moved.push(destFilename);
+        }
+
+        images = await LoadImages();
+
+        return response.status(200).json({
+            moved,
+            source_album: sourceAlbum,
+            target_album: targetAlbum,
+            remaining: (images[sourceAlbum] || []).length
+        });
+    } catch (error) {
+        console.error("Move images error:", error);
+        return response.status(500).json({ message: "Could not move selected items." });
+    }
+});
+
+// Permanently delete multiple selected media files (requires explicit "DELETE" confirmation)
+app.delete("/api/delete-images", requireAuth, async function (request, response) {
+    try {
+        const { album_name, indices, confirm } = request.body || {};
+
+        if (confirm !== "DELETE") {
+            return response.status(400).json({ message: 'Confirmation text must be "DELETE".' });
+        }
+
+        const resolved = resolveSelectedMedia(album_name, indices);
+        if (resolved.error) {
+            return response.status(resolved.error.status).json({ message: resolved.error.message });
+        }
+
+        const { album, items } = resolved;
+        const deleted = [];
+        for (const { filename, filePath } of items) {
+            await fs.unlink(filePath);
+            imageVersions.delete(`${album}/${filename}`);
+            invalidateVideoDuration(album, filename);
+            await invalidateThumbnailCache(album, filename);
+            deleted.push(filename);
+        }
+
+        images = await LoadImages();
+
+        return response.status(200).json({
+            deleted,
+            album,
+            remaining: (images[album] || []).length
+        });
+    } catch (error) {
+        console.error("Delete images error:", error);
+        return response.status(500).json({ message: "Could not delete selected items." });
     }
 });
 

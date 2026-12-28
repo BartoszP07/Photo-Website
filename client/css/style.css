@@ -84,6 +84,19 @@ body.lightbox-open {
     transform: translate(1px, 1px);
 }
 
+.download-album-btn.is-active {
+    color: var(--text-on-accent);
+    background-color: var(--accent);
+    border-color: var(--accent);
+    font-weight: 600;
+}
+
+.download-album-btn.is-active:hover {
+    color: var(--text-on-accent);
+    background-color: var(--accent-hover);
+    border-color: var(--accent-hover);
+}
+
 .upload-trigger-btn {
     min-height: 38px;
     padding: 0 var(--space-4);
@@ -219,6 +232,146 @@ h1 {
 
 .gallery-status[hidden] {
     display: none;
+}
+
+/* Multi-Select Bar & Tile Selection */
+.selection-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-4);
+    margin-bottom: var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-step);
+}
+
+.selection-bar[hidden] {
+    display: none;
+}
+
+.selection-count {
+    font-family: var(--font-display);
+    font-size: 1rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--accent);
+}
+
+.selection-bar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+}
+
+.photo-grid.is-select-mode .tile-download-btn {
+    display: none;
+}
+
+.tile-checkbox {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 3;
+    width: 28px;
+    height: 28px;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    color: transparent;
+    background-color: oklch(0.14 0.012 255 / 0.84);
+    border: 2px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    pointer-events: none;
+    transition: background-color var(--dur-fast) var(--ease-out),
+                border-color var(--dur-fast) var(--ease-out),
+                color var(--dur-fast) var(--ease-out);
+}
+
+.photo-grid.is-select-mode .tile-checkbox {
+    display: inline-flex;
+}
+
+.photo-tile.is-selected .tile-checkbox {
+    color: var(--text-on-accent);
+    background-color: var(--accent);
+    border-color: var(--accent);
+}
+
+.photo-tile.is-selected .img-btn {
+    border-color: var(--accent);
+    box-shadow: var(--shadow-accent);
+}
+
+.photo-tile.is-selected .img-btn::before,
+.photo-tile.is-selected .img-btn::after {
+    opacity: 1;
+}
+
+/* Floating Selection Action Bar */
+body.has-selection-bar .gallery-main {
+    padding-bottom: 7.5rem;
+}
+
+.selection-action-bar {
+    position: fixed;
+    left: 50%;
+    bottom: max(var(--space-4), env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    z-index: 30;
+    width: min(calc(100% - var(--space-6)), 38rem);
+    padding: var(--space-3) var(--space-4);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    background-color: oklch(0.16 0.014 255 / 0.96);
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-step);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+
+.selection-action-bar[hidden] {
+    display: none;
+}
+
+.action-bar-count {
+    font-family: var(--font-display);
+    font-size: 1rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+    white-space: nowrap;
+}
+
+.action-bar-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+}
+
+.action-bar-buttons .btn-secondary,
+.action-bar-buttons .btn-primary,
+.action-bar-buttons .btn-danger {
+    min-height: 40px;
+    padding: 0 var(--space-3);
+    font-size: 0.9375rem;
+}
+
+@media (hover: none) {
+    .action-bar-buttons .btn-secondary,
+    .action-bar-buttons .btn-primary,
+    .action-bar-buttons .btn-danger {
+        min-height: 44px;
+    }
 }
 
 /* Uniform 4:5 Photo Grid */

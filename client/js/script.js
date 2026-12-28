@@ -7,8 +7,19 @@ const btnDiv = document.getElementById("img-btn-div");
 const albumsGrid = document.getElementById("albums-grid");
 const galleryStatus = document.getElementById("gallery-status");
 const albumCountEl = document.getElementById("album-count");
+const selectModeBtn = document.getElementById("select-mode-btn");
 const downloadAlbumBtn = document.getElementById("download-album-btn");
 const logoutBtn = document.getElementById("logout-btn");
+const selectionBar = document.getElementById("selection-bar");
+const selectionCountEl = document.getElementById("selection-count");
+const selectAllPageBtn = document.getElementById("select-all-page-btn");
+const clearSelectionBtn = document.getElementById("clear-selection-btn");
+const exitSelectBtn = document.getElementById("exit-select-btn");
+const selectionActionBar = document.getElementById("selection-action-bar");
+const actionBarCountEl = document.getElementById("action-bar-count");
+const bulkDownloadBtn = document.getElementById("bulk-download-btn");
+const bulkMoveBtn = document.getElementById("bulk-move-btn");
+const bulkDeleteBtn = document.getElementById("bulk-delete-btn");
 const albumNavDiv = document.getElementById("album-navigation-div");
 const pageNavDiv = document.getElementById("page-navigation-div");
 const pageNumberEl = document.getElementById("page-number");
@@ -85,6 +96,18 @@ const deleteAlbumContextEl = document.getElementById("delete-album-context");
 const deleteAlbumErrorEl = document.getElementById("delete-album-error");
 const deleteAlbumConfirmBtn = document.getElementById("delete-album-confirm-btn");
 
+// Move selected modal elements
+const moveModal = document.getElementById("move-modal");
+const moveCloseBtn = document.getElementById("move-close-btn");
+const moveCancelBtn = document.getElementById("move-cancel-btn");
+const moveForm = document.getElementById("move-form");
+const moveContextEl = document.getElementById("move-context");
+const moveErrorEl = document.getElementById("move-error");
+const moveAlbumSelect = document.getElementById("move-album-select");
+const moveNewAlbumField = document.getElementById("move-new-album-field");
+const moveNewAlbumInput = document.getElementById("move-new-album-input");
+const moveSubmitBtn = document.getElementById("move-submit-btn");
+
 let albumsData = [];
 let albumNames = [];
 let albumButtons = [];
@@ -103,6 +126,11 @@ let activeUploadXhr = null;
 let isRotating = false;
 let mediaMetaByIndex = new Map();
 let lightboxLoadToken = 0;
+let isSelectMode = false;
+const selectedIndices = new Set();
+let lastSelectedIndex = null;
+let pendingDeleteIndices = null;
+let isBulkDownloading = false;
 
 function getImageDownloadUrl(album, idx) {
     return `/api/download-image?album_name=${encodeURIComponent(album)}&img_idx=${idx}`;
@@ -190,13 +218,93 @@ function createDownloadIconSvg(size = 16) {
     return svg;
 }
 
+function createCheckIconSvg() {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("width", "16");
+    svg.setAttribute("height", "16");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "3");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+
+    const poly = document.createElementNS(svgNS, "polyline");
+    poly.setAttribute("points", "20 6 9 17 4 12");
+    svg.appendChild(poly);
+    return svg;
+}
+
 function updateBodyScrollLock() {
     const anyModalOpen = !lightbox.hidden
         || !uploadModal.hidden
         || !deleteModal.hidden
         || !renameAlbumModal.hidden
-        || !deleteAlbumModal.hidden;
+        || !deleteAlbumModal.hidden
+        || !moveModal.hidden;
     document.body.classList.toggle("lightbox-open", anyModalOpen);
+}
+
+function syncSelectionUI() {
+    const count = selectedIndices.size;
+    const countLabel = count === 1 ? "1 selected" : `${count} selected`;
+
+    selectModeBtn.setAttribute("aria-pressed", isSelectMode ? "true" : "false");
+    selectModeBtn.classList.toggle("is-active", isSelectMode);
+    selectModeBtn.textContent = isSelectMode ? "Done" : "Select";
+
+    btnDiv.classList.toggle("is-select-mode", isSelectMode);
+    selectionBar.hidden = !isSelectMode;
+    selectionCountEl.textContent = countLabel;
+    clearSelectionBtn.disabled = count === 0;
+
+    const showActionBar = isSelectMode && count > 0;
+    selectionActionBar.hidden = !showActionBar;
+    document.body.classList.toggle("has-selection-bar", showActionBar);
+    actionBarCountEl.textContent = countLabel;
+
+    const tiles = btnDiv.querySelectorAll(".photo-tile");
+    tiles.forEach((tile) => {
+        const idx = Number.parseInt(tile.dataset.globalIdx, 10);
+        const isSelected = isSelectMode && selectedIndices.has(idx);
+        tile.classList.toggle("is-selected", isSelected);
+        const btn = tile.querySelector(".img-btn");
+        if (btn) {
+            if (isSelectMode) {
+                btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+            } else {
+                btn.removeAttribute("aria-pressed");
+            }
+        }
+    });
+}
+
+function setSelectMode(active) {
+    const next = Boolean(active) && !isAlbumsOverview && Boolean(currentAlbum) && totalImages > 0;
+    isSelectMode = next;
+    if (!next) {
+        selectedIndices.clear();
+        lastSelectedIndex = null;
+    }
+    syncSelectionUI();
+}
+
+function toggleTileSelection(globalIdx, shiftKey) {
+    if (shiftKey && lastSelectedIndex !== null) {
+        const start = Math.min(lastSelectedIndex, globalIdx);
+        const end = Math.max(lastSelectedIndex, globalIdx);
+        for (let i = start; i <= end; i += 1) {
+            selectedIndices.add(i);
+        }
+    } else if (selectedIndices.has(globalIdx)) {
+        selectedIndices.delete(globalIdx);
+    } else {
+        selectedIndices.add(globalIdx);
+    }
+    lastSelectedIndex = globalIdx;
+    syncSelectionUI();
 }
 
 function showStatus(message, isError = false) {
@@ -226,6 +334,7 @@ function showSkeletons(count = 12) {
 function updatePaginationUI() {
     if (isAlbumsOverview) {
         pageNavDiv.hidden = true;
+        selectModeBtn.hidden = true;
         downloadAlbumBtn.hidden = true;
         downloadAlbumBtn.removeAttribute("href");
         const count = albumsData.length;
@@ -249,6 +358,7 @@ function updatePaginationUI() {
     }
 
     if (currentAlbum && totalImages > 0) {
+        selectModeBtn.hidden = false;
         downloadAlbumBtn.href = getAlbumDownloadUrl(currentAlbum);
         downloadAlbumBtn.setAttribute(
             "aria-label",
@@ -256,6 +366,8 @@ function updatePaginationUI() {
         );
         downloadAlbumBtn.hidden = false;
     } else {
+        selectModeBtn.hidden = true;
+        if (isSelectMode) setSelectMode(false);
         downloadAlbumBtn.hidden = true;
         downloadAlbumBtn.removeAttribute("href");
     }
@@ -291,6 +403,11 @@ function createThumbnailButton(item, pageLocalIndex) {
     btn.type = "button";
     btn.className = isVideo ? "img-btn is-video" : "img-btn";
     const globalIdx = page * PAGE_SIZE + pageLocalIndex;
+    tile.dataset.globalIdx = String(globalIdx);
+    const isSelected = isSelectMode && selectedIndices.has(globalIdx);
+    if (isSelected) tile.classList.add("is-selected");
+    if (isSelectMode) btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+
     const durationText = isVideo ? formatDuration(item.duration) : "";
     const durationSuffix = durationText ? `, duration ${durationText}` : "";
     btn.setAttribute(
@@ -310,6 +427,12 @@ function createThumbnailButton(item, pageLocalIndex) {
     }
     btn.appendChild(img);
 
+    const checkBadge = document.createElement("span");
+    checkBadge.className = "tile-checkbox";
+    checkBadge.setAttribute("aria-hidden", "true");
+    checkBadge.appendChild(createCheckIconSvg());
+    btn.appendChild(checkBadge);
+
     if (isVideo) {
         const playBadge = document.createElement("span");
         playBadge.className = "video-play-badge";
@@ -326,7 +449,13 @@ function createThumbnailButton(item, pageLocalIndex) {
         }
     }
 
-    btn.addEventListener("click", () => openLightbox(globalIdx, btn));
+    btn.addEventListener("click", (event) => {
+        if (isSelectMode) {
+            toggleTileSelection(globalIdx, event.shiftKey);
+        } else {
+            openLightbox(globalIdx, btn);
+        }
+    });
     tile.appendChild(btn);
 
     const dlLink = document.createElement("a");
@@ -562,6 +691,7 @@ async function fetchAlbumsData() {
 }
 
 async function openAlbumsOverview() {
+    setSelectMode(false);
     isAlbumsOverview = true;
     try {
         const ok = await fetchAlbumsData();
@@ -578,6 +708,7 @@ async function openAlbumsOverview() {
 async function selectAlbum(albumName, selectedBtn) {
     if (!isAlbumsOverview && albumName === currentAlbum) return;
 
+    setSelectMode(false);
     isAlbumsOverview = false;
     albumsGrid.hidden = true;
     btnDiv.hidden = false;
@@ -1186,6 +1317,7 @@ function clearDeleteError() {
 function openDeleteModal() {
     if (totalImages === 0 || !currentAlbum) return;
 
+    pendingDeleteIndices = null;
     const isVideo = isCurrentMediaVideo();
     clearDeleteError();
     deleteModalTitleEl.textContent = isVideo ? "Delete video permanently?" : "Delete photo permanently?";
@@ -1197,12 +1329,32 @@ function openDeleteModal() {
     deleteCancelBtn.focus();
 }
 
+function openBulkDeleteModal() {
+    if (!currentAlbum || selectedIndices.size === 0) return;
+
+    pendingDeleteIndices = Array.from(selectedIndices).sort((a, b) => a - b);
+    const count = pendingDeleteIndices.length;
+    const noun = count === 1 ? "item" : "items";
+    clearDeleteError();
+    deleteModalTitleEl.textContent = `Delete ${count} ${noun} permanently?`;
+    deleteContextEl.textContent = `Permanently delete ${count} selected ${noun} from "${currentAlbum}".`;
+    deleteConfirmInput.value = "";
+    deleteConfirmBtn.disabled = true;
+    deleteModal.hidden = false;
+    updateBodyScrollLock();
+    deleteCancelBtn.focus();
+}
+
 function closeDeleteModal() {
     if (deleteModal.hidden) return;
+    const wasBulk = Array.isArray(pendingDeleteIndices);
+    pendingDeleteIndices = null;
     deleteModal.hidden = true;
     updateBodyScrollLock();
     if (!lightbox.hidden) {
         deleteBtn.focus();
+    } else if (wasBulk && !selectionActionBar.hidden) {
+        bulkDeleteBtn.focus();
     }
 }
 
@@ -1232,15 +1384,17 @@ deleteForm.addEventListener("submit", async (event) => {
     deleteCancelBtn.disabled = true;
     deleteConfirmBtn.textContent = "Deleting...";
 
+    const bulkIndices = Array.isArray(pendingDeleteIndices) ? pendingDeleteIndices : null;
+
     try {
-        const response = await fetch("/api/delete-image", {
+        const response = await fetch(bulkIndices ? "/api/delete-images" : "/api/delete-image", {
             method: "DELETE",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                album_name: currentAlbum,
-                img_idx: currentGlobalIndex,
-                confirm: "DELETE"
-            })
+            body: JSON.stringify(
+                bulkIndices
+                    ? { album_name: currentAlbum, indices: bulkIndices, confirm: "DELETE" }
+                    : { album_name: currentAlbum, img_idx: currentGlobalIndex, confirm: "DELETE" }
+            )
         });
 
         const data = await response.json().catch(() => ({}));
@@ -1251,22 +1405,27 @@ deleteForm.addEventListener("submit", async (event) => {
         }
 
         if (!response.ok) {
-            showDeleteError(data.message || "Could not delete photo.");
+            showDeleteError(data.message || "Could not delete selected items.");
             return;
         }
 
         closeDeleteModal();
+        if (bulkIndices) {
+            setSelectMode(false);
+        }
         mediaMetaByIndex.clear();
         await fetchAlbumTotal();
         await loadThumbnails();
 
-        if (totalImages === 0) {
-            await closeLightbox();
-        } else {
-            if (currentGlobalIndex >= totalImages) {
-                currentGlobalIndex = totalImages - 1;
+        if (!bulkIndices) {
+            if (totalImages === 0) {
+                await closeLightbox();
+            } else {
+                if (currentGlobalIndex >= totalImages) {
+                    currentGlobalIndex = totalImages - 1;
+                }
+                loadLightboxMedia();
             }
-            loadLightboxMedia();
         }
     } catch (error) {
         console.error("Delete request failed:", error);
@@ -1449,6 +1608,203 @@ deleteAlbumForm.addEventListener("submit", async (event) => {
     }
 });
 
+/* Multi-Select & Bulk Actions */
+selectModeBtn.addEventListener("click", () => setSelectMode(!isSelectMode));
+exitSelectBtn.addEventListener("click", () => setSelectMode(false));
+
+selectAllPageBtn.addEventListener("click", () => {
+    if (!isSelectMode || totalImages === 0) return;
+    const startIdx = page * PAGE_SIZE;
+    const endIdx = Math.min(totalImages, startIdx + PAGE_SIZE);
+    for (let i = startIdx; i < endIdx; i += 1) {
+        selectedIndices.add(i);
+    }
+    lastSelectedIndex = endIdx > startIdx ? endIdx - 1 : null;
+    syncSelectionUI();
+});
+
+clearSelectionBtn.addEventListener("click", () => {
+    selectedIndices.clear();
+    lastSelectedIndex = null;
+    syncSelectionUI();
+});
+
+bulkDeleteBtn.addEventListener("click", openBulkDeleteModal);
+
+bulkDownloadBtn.addEventListener("click", async () => {
+    if (isBulkDownloading || !currentAlbum || selectedIndices.size === 0) return;
+
+    const indices = Array.from(selectedIndices).sort((a, b) => a - b);
+    isBulkDownloading = true;
+    bulkDownloadBtn.disabled = true;
+    bulkDownloadBtn.textContent = "Preparing ZIP...";
+
+    try {
+        const response = await fetch("/api/download-selected", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ album_name: currentAlbum, indices })
+        });
+
+        if (response.status === 401) {
+            window.location.href = "/";
+            return;
+        }
+
+        if (!response.ok) {
+            const data = await response.json().catch(() => ({}));
+            showStatus(data.message || "Could not download selected items.", true);
+            return;
+        }
+
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `${currentAlbum}-selected.zip`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (error) {
+        console.error("Bulk download failed:", error);
+        showStatus("Could not download selected items. Please try again.", true);
+    } finally {
+        isBulkDownloading = false;
+        bulkDownloadBtn.disabled = false;
+        bulkDownloadBtn.textContent = "Download ZIP";
+    }
+});
+
+function showMoveError(message) {
+    moveErrorEl.textContent = message;
+    moveErrorEl.hidden = false;
+}
+
+function clearMoveError() {
+    moveErrorEl.textContent = "";
+    moveErrorEl.hidden = true;
+}
+
+function syncMoveNewAlbumVisibility() {
+    const creatingNew = moveAlbumSelect.value === NEW_ALBUM_VALUE;
+    moveNewAlbumField.hidden = !creatingNew;
+    moveNewAlbumInput.required = creatingNew;
+    if (creatingNew) {
+        moveNewAlbumInput.focus();
+    }
+}
+
+function openMoveModal() {
+    if (!currentAlbum || selectedIndices.size === 0) return;
+
+    clearMoveError();
+    const count = selectedIndices.size;
+    const noun = count === 1 ? "item" : "items";
+    moveContextEl.textContent = `Move ${count} selected ${noun} from "${currentAlbum}".`;
+    moveNewAlbumInput.value = "";
+    moveAlbumSelect.textContent = "";
+
+    albumNames
+        .filter((name) => name !== currentAlbum)
+        .forEach((name) => {
+            const opt = document.createElement("option");
+            opt.value = name;
+            opt.textContent = name;
+            moveAlbumSelect.appendChild(opt);
+        });
+
+    const newOpt = document.createElement("option");
+    newOpt.value = NEW_ALBUM_VALUE;
+    newOpt.textContent = "+ Create new album...";
+    moveAlbumSelect.appendChild(newOpt);
+
+    moveAlbumSelect.selectedIndex = 0;
+    moveSubmitBtn.disabled = false;
+    moveSubmitBtn.textContent = "Move items";
+    moveModal.hidden = false;
+    updateBodyScrollLock();
+    syncMoveNewAlbumVisibility();
+    if (moveAlbumSelect.value !== NEW_ALBUM_VALUE) {
+        moveAlbumSelect.focus();
+    }
+}
+
+function closeMoveModal() {
+    if (moveModal.hidden) return;
+    moveModal.hidden = true;
+    updateBodyScrollLock();
+    if (!selectionActionBar.hidden) {
+        bulkMoveBtn.focus();
+    }
+}
+
+bulkMoveBtn.addEventListener("click", openMoveModal);
+moveCloseBtn.addEventListener("click", closeMoveModal);
+moveCancelBtn.addEventListener("click", closeMoveModal);
+moveAlbumSelect.addEventListener("change", () => {
+    clearMoveError();
+    syncMoveNewAlbumVisibility();
+});
+moveNewAlbumInput.addEventListener("input", clearMoveError);
+moveModal.addEventListener("click", (event) => {
+    if (event.target === moveModal) closeMoveModal();
+});
+
+moveForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    clearMoveError();
+
+    const creatingNew = moveAlbumSelect.value === NEW_ALBUM_VALUE;
+    const targetName = creatingNew ? moveNewAlbumInput.value.trim() : moveAlbumSelect.value;
+
+    if (!targetName) {
+        showMoveError("Enter a name for the new album.");
+        moveNewAlbumInput.focus();
+        return;
+    }
+
+    const indices = Array.from(selectedIndices).sort((a, b) => a - b);
+    moveSubmitBtn.disabled = true;
+    moveCancelBtn.disabled = true;
+    moveSubmitBtn.textContent = "Moving...";
+
+    try {
+        const response = await fetch("/api/move-images", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(
+                creatingNew
+                    ? { source_album: currentAlbum, new_album_name: targetName, indices }
+                    : { source_album: currentAlbum, target_album: targetName, indices }
+            )
+        });
+
+        const data = await response.json().catch(() => ({}));
+
+        if (response.status === 401) {
+            window.location.href = "/";
+            return;
+        }
+
+        if (!response.ok) {
+            showMoveError(data.message || "Could not move selected items.");
+            return;
+        }
+
+        closeMoveModal();
+        setSelectMode(false);
+        await refreshAlbums(currentAlbum, false);
+    } catch (error) {
+        console.error("Move request failed:", error);
+        showMoveError("Could not reach the server. Please try again.");
+    } finally {
+        moveSubmitBtn.disabled = false;
+        moveCancelBtn.disabled = false;
+        moveSubmitBtn.textContent = "Move items";
+    }
+});
+
 /* Lightbox & Page Navigation Listeners */
 prevImgBtn.addEventListener("click", previousImage);
 nextImgBtn.addEventListener("click", nextImage);
@@ -1613,6 +1969,11 @@ document.addEventListener("keydown", (event) => {
         return;
     }
 
+    if (!moveModal.hidden) {
+        if (event.key === "Escape") closeMoveModal();
+        return;
+    }
+
     if (!uploadModal.hidden) {
         if (event.key === "Escape") closeUploadModal();
         return;
@@ -1634,6 +1995,11 @@ document.addEventListener("keydown", (event) => {
                 downloadImgBtn.click();
             }
         }
+        return;
+    }
+
+    if (isSelectMode && event.key === "Escape") {
+        setSelectMode(false);
     }
 });
 
