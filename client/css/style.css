@@ -45,24 +45,26 @@ body.lightbox-open {
 }
 
 .upload-trigger-btn {
-    min-height: 40px;
+    min-height: 38px;
     padding: 0 var(--space-4);
     font-family: var(--font-display);
     font-size: 0.9375rem;
     font-weight: 600;
     letter-spacing: 0.03em;
-    color: var(--text-on-accent);
-    background-color: var(--accent);
+    color: var(--accent);
+    background-color: var(--bg-surface);
     border: 1px solid var(--accent);
     border-radius: var(--radius-sm);
     box-shadow: 2px 2px 0 oklch(0.08 0.01 255);
     white-space: nowrap;
     transition: transform var(--dur-fast) var(--ease-out),
-                background-color var(--dur-fast) var(--ease-out);
+                background-color var(--dur-fast) var(--ease-out),
+                color var(--dur-fast) var(--ease-out);
 }
 
 .upload-trigger-btn:hover {
-    background-color: var(--accent-hover);
+    color: var(--text-on-accent);
+    background-color: var(--accent);
     transform: translate(-1px, -1px);
 }
 
