@@ -17,6 +17,7 @@ const app = express();
 require("dotenv").config();
 const port = process.env.SERVER_PORT || process.env.HOST_PORT || 3000;
 const IMGS_DIR = path.resolve(__dirname, "imgs");
+const THUMB_CACHE_DIR = path.resolve(__dirname, ".cache");
 const isProduction = process.env.NODE_ENV === "production";
 
 app.set("trust proxy", 1);
@@ -99,6 +100,42 @@ function resolveInsideImgs(...segments) {
         return null;
     }
     return resolved;
+}
+
+function getThumbnailKeyHash(album, filename) {
+    return crypto.createHash("sha256").update(`${album}\0${filename}`).digest("hex").slice(0, 32);
+}
+
+function getThumbnailCachePath(album, filename, mtimeMs, version) {
+    return path.join(THUMB_CACHE_DIR, `${getThumbnailKeyHash(album, filename)}-${Math.trunc(mtimeMs)}-${version}.jpg`);
+}
+
+async function writeThumbnailCache(cachePath, buffer) {
+    const tmpPath = `${cachePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+    try {
+        await fs.mkdir(THUMB_CACHE_DIR, { recursive: true });
+        await fs.writeFile(tmpPath, buffer);
+        await fs.rename(tmpPath, cachePath);
+    } catch (error) {
+        await fs.unlink(tmpPath).catch(() => {});
+        console.error("Thumbnail cache write error:", error);
+    }
+}
+
+async function invalidateThumbnailCache(album, filename) {
+    const prefix = `${getThumbnailKeyHash(album, filename)}-`;
+    try {
+        const entries = await fs.readdir(THUMB_CACHE_DIR);
+        await Promise.all(
+            entries
+                .filter((entry) => entry.startsWith(prefix))
+                .map((entry) => fs.unlink(path.join(THUMB_CACHE_DIR, entry)).catch(() => {}))
+        );
+    } catch (error) {
+        if (!error || error.code !== "ENOENT") {
+            console.error("Thumbnail cache invalidation error:", error);
+        }
+    }
 }
 
 async function getUniqueFilePath(dirPath, filename) {
@@ -228,8 +265,13 @@ app.get("/api/get-single-image", requireAuth, async function (request, response)
         }
 
         if (isValidExtension(image_path, valid_img_files)) {
+            response.setHeader(
+                "Cache-Control",
+                request.query.v ? "private, max-age=31536000, immutable" : "private, no-cache"
+            );
             response.type("image/webp");
             sharp(image_path)
+                .rotate()
                 .resize({
                     width: 1920,
                     height: 1080,
@@ -370,24 +412,49 @@ app.get("/api/thumbnail/:album/:filename", requireAuth, async function (request,
         return response.status(400).send("Invalid path");
     }
 
-    try {
-        await fs.access(image_path);
+    if (!isValidExtension(filename, valid_img_files)) {
+        return response.status(400).send("Not a valid image type");
+    }
 
-        if (isValidExtension(filename, valid_img_files)) {
-            response.type("image/jpeg");
-            sharp(image_path)
-                .resize({
-                    width: 500,
-                    withoutEnlargement: false
-                })
-                .jpeg({ quality: 70 })
-                .pipe(response);
-        } else {
-            response.status(400).send("Not a valid image type");
+    try {
+        const stats = await fs.stat(image_path);
+        if (!stats.isFile()) {
+            return response.status(404).send("Image not found");
         }
+
+        const version = imageVersions.get(`${album}/${filename}`) || 0;
+        const cachePath = getThumbnailCachePath(album, filename, stats.mtimeMs, version);
+
+        response.setHeader(
+            "Cache-Control",
+            request.query.v ? "private, max-age=31536000, immutable" : "private, max-age=86400"
+        );
+        response.type("image/jpeg");
+
+        try {
+            const cached = await fs.readFile(cachePath);
+            return response.send(cached);
+        } catch {
+            // Cache miss; generate below
+        }
+
+        const buffer = await sharp(image_path)
+            .rotate()
+            .resize({
+                width: 500,
+                withoutEnlargement: false
+            })
+            .jpeg({ quality: 70 })
+            .toBuffer();
+
+        await writeThumbnailCache(cachePath, buffer);
+        return response.send(buffer);
     } catch (error) {
+        if (error && error.code === "ENOENT") {
+            return response.status(404).send("Image not found");
+        }
         console.error("Thumbnail error:", error);
-        response.status(404).send("Image not found");
+        return response.status(500).send("Could not generate thumbnail");
     }
 });
 
@@ -495,7 +562,7 @@ app.post("/api/rotate-image", requireAuth, async function (request, response) {
 
         const inputBuffer = await fs.readFile(filePath);
         const ext = path.extname(filePath).toLowerCase();
-        let pipeline = sharp(inputBuffer).rotate(normalizedDegrees);
+        let pipeline = sharp(inputBuffer).autoOrient().rotate(normalizedDegrees);
 
         if (ext === ".png") {
             pipeline = pipeline.png();
@@ -511,6 +578,7 @@ app.post("/api/rotate-image", requireAuth, async function (request, response) {
 
         const version = Date.now();
         imageVersions.set(`${album}/${filename}`, version);
+        await invalidateThumbnailCache(album, filename);
 
         return response.status(200).json({
             rotated: filename,
@@ -553,6 +621,8 @@ app.delete("/api/delete-image", requireAuth, async function (request, response) 
         }
 
         await fs.unlink(filePath);
+        imageVersions.delete(`${album}/${filename}`);
+        await invalidateThumbnailCache(album, filename);
         images = await LoadImages();
 
         return response.status(200).json({
