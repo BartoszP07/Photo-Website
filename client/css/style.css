@@ -33,15 +33,55 @@ body.lightbox-open {
 
 .brand-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: var(--space-4);
+    gap: var(--space-2) var(--space-4);
 }
 
 .header-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-3);
+    gap: var(--space-2) var(--space-3);
+}
+
+.download-album-btn {
+    min-height: 38px;
+    padding: 0 var(--space-3);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-family: var(--font-display);
+    font-size: 0.9375rem;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    text-decoration: none;
+    color: var(--text-primary);
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    box-shadow: 2px 2px 0 oklch(0.08 0.01 255);
+    white-space: nowrap;
+    transition: transform var(--dur-fast) var(--ease-out),
+                border-color var(--dur-fast) var(--ease-out),
+                background-color var(--dur-fast) var(--ease-out),
+                color var(--dur-fast) var(--ease-out);
+}
+
+.download-album-btn[hidden] {
+    display: none;
+}
+
+.download-album-btn:hover {
+    color: var(--accent);
+    border-color: var(--accent);
+    background-color: var(--bg-raised);
+    transform: translate(-1px, -1px);
+}
+
+.download-album-btn:active {
+    transform: translate(1px, 1px);
 }
 
 .upload-trigger-btn {
@@ -186,6 +226,56 @@ h1 {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--space-2);
+}
+
+.photo-tile {
+    position: relative;
+    width: 100%;
+}
+
+.tile-download-btn {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 3;
+    width: 36px;
+    height: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+    color: var(--text-primary);
+    background-color: oklch(0.14 0.012 255 / 0.84);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    opacity: 0;
+    transition: opacity var(--dur-fast) var(--ease-out),
+                border-color var(--dur-fast) var(--ease-out),
+                background-color var(--dur-fast) var(--ease-out),
+                color var(--dur-fast) var(--ease-out);
+}
+
+.photo-tile:hover .tile-download-btn,
+.photo-tile:focus-within .tile-download-btn {
+    opacity: 1;
+}
+
+.tile-download-btn:hover,
+.tile-download-btn:focus-visible {
+    opacity: 1;
+    color: var(--accent);
+    border-color: var(--accent);
+    background-color: var(--bg-raised);
+}
+
+@media (hover: none) {
+    .tile-download-btn {
+        width: 40px;
+        height: 40px;
+        opacity: 0.9;
+    }
 }
 
 .img-btn {
@@ -395,6 +485,7 @@ h1 {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    text-decoration: none;
     color: var(--text-primary);
     background-color: var(--bg-surface);
     border: 1px solid var(--border-strong);
@@ -404,15 +495,17 @@ h1 {
                 color var(--dur-fast) var(--ease-out);
 }
 
-.lightbox-icon-btn:hover:not(:disabled) {
+.lightbox-icon-btn:hover:not(:disabled):not(.is-disabled) {
     border-color: var(--accent);
     background-color: var(--bg-raised);
     color: var(--accent);
 }
 
-.lightbox-icon-btn:disabled {
+.lightbox-icon-btn:disabled,
+.lightbox-icon-btn.is-disabled {
     opacity: 0.45;
     cursor: not-allowed;
+    pointer-events: none;
 }
 
 .lightbox-delete {

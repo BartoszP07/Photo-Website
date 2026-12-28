@@ -6,6 +6,7 @@ const VALID_VID_EXTS = [".mp4", ".mov"];
 const btnDiv = document.getElementById("img-btn-div");
 const galleryStatus = document.getElementById("gallery-status");
 const albumCountEl = document.getElementById("album-count");
+const downloadAlbumBtn = document.getElementById("download-album-btn");
 const albumNavDiv = document.getElementById("album-navigation-div");
 const pageNavDiv = document.getElementById("page-navigation-div");
 const pageNumberEl = document.getElementById("page-number");
@@ -22,6 +23,7 @@ const prevImgBtn = document.getElementById("prev-btn");
 const nextImgBtn = document.getElementById("next-btn");
 const backBtn = document.getElementById("back-btn");
 const deleteBtn = document.getElementById("delete-btn");
+const downloadImgBtn = document.getElementById("download-img-btn");
 const rotateLeftBtn = document.getElementById("rotate-left-btn");
 const rotateRightBtn = document.getElementById("rotate-right-btn");
 
@@ -69,6 +71,41 @@ function hasExtension(src, extensions) {
     return extensions.some((ext) => lower.endsWith(ext) || lower.includes(`${ext}?`));
 }
 
+function getImageDownloadUrl(album, idx) {
+    return `/api/download-image?album_name=${encodeURIComponent(album)}&img_idx=${idx}`;
+}
+
+function getAlbumDownloadUrl(album) {
+    return `/api/download-album?album_name=${encodeURIComponent(album)}`;
+}
+
+function createDownloadIconSvg(size = 16) {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+
+    const path = document.createElementNS(svgNS, "path");
+    path.setAttribute("d", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4");
+    const poly = document.createElementNS(svgNS, "polyline");
+    poly.setAttribute("points", "7 10 12 15 17 10");
+    const line = document.createElementNS(svgNS, "line");
+    line.setAttribute("x1", "12");
+    line.setAttribute("y1", "15");
+    line.setAttribute("x2", "12");
+    line.setAttribute("y2", "3");
+
+    svg.append(path, poly, line);
+    return svg;
+}
+
 function updateBodyScrollLock() {
     const anyModalOpen = !lightbox.hidden || !uploadModal.hidden || !deleteModal.hidden;
     document.body.classList.toggle("lightbox-open", anyModalOpen);
@@ -113,6 +150,18 @@ function updatePaginationUI() {
     } else {
         albumCountEl.textContent = "";
     }
+
+    if (currentAlbum && totalImages > 0) {
+        downloadAlbumBtn.href = getAlbumDownloadUrl(currentAlbum);
+        downloadAlbumBtn.setAttribute(
+            "aria-label",
+            `Download all ${totalImages} full-size photos from ${currentAlbum}`
+        );
+        downloadAlbumBtn.hidden = false;
+    } else {
+        downloadAlbumBtn.hidden = true;
+        downloadAlbumBtn.removeAttribute("href");
+    }
 }
 
 function scrollTopPage() {
@@ -136,13 +185,17 @@ async function nextPage() {
 }
 
 function createThumbnailButton(src, pageLocalIndex) {
+    const tile = document.createElement("div");
+    tile.className = "photo-tile";
+
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "img-btn";
     const globalIdx = page * PAGE_SIZE + pageLocalIndex;
     btn.setAttribute("aria-label", `Open photo ${globalIdx + 1} of ${totalImages || ""}`.trim());
 
-    if (hasExtension(src, VALID_IMG_EXTS)) {
+    const isImage = hasExtension(src, VALID_IMG_EXTS);
+    if (isImage) {
         const img = document.createElement("img");
         img.src = src;
         img.alt = `${currentAlbum} photo ${globalIdx + 1}`;
@@ -157,7 +210,20 @@ function createThumbnailButton(src, pageLocalIndex) {
     }
 
     btn.addEventListener("click", () => openLightbox(globalIdx, btn));
-    return btn;
+    tile.appendChild(btn);
+
+    if (isImage) {
+        const dlLink = document.createElement("a");
+        dlLink.className = "tile-download-btn";
+        dlLink.href = getImageDownloadUrl(currentAlbum, globalIdx);
+        dlLink.setAttribute("download", "");
+        dlLink.setAttribute("aria-label", `Download full-size photo ${globalIdx + 1}`);
+        dlLink.title = "Download full-size photo";
+        dlLink.appendChild(createDownloadIconSvg(16));
+        tile.appendChild(dlLink);
+    }
+
+    return tile;
 }
 
 async function loadThumbnails() {
@@ -299,6 +365,12 @@ function updateLightboxControls() {
     deleteBtn.disabled = isRotating || totalImages === 0;
     rotateLeftBtn.disabled = isRotating || totalImages === 0;
     rotateRightBtn.disabled = isRotating || totalImages === 0;
+
+    const canDownload = !isRotating && totalImages > 0 && Boolean(currentAlbum);
+    downloadImgBtn.href = canDownload ? getImageDownloadUrl(currentAlbum, currentGlobalIndex) : "#";
+    downloadImgBtn.classList.toggle("is-disabled", !canDownload);
+    downloadImgBtn.setAttribute("aria-disabled", canDownload ? "false" : "true");
+    downloadImgBtn.tabIndex = canDownload ? 0 : -1;
 }
 
 function bustThumbnailCache(globalIdx, version) {
@@ -720,6 +792,11 @@ nextImgBtn.addEventListener("click", nextImage);
 backBtn.addEventListener("click", closeLightbox);
 rotateLeftBtn.addEventListener("click", () => rotateCurrentImage(-90));
 rotateRightBtn.addEventListener("click", () => rotateCurrentImage(90));
+downloadImgBtn.addEventListener("click", (event) => {
+    if (downloadImgBtn.classList.contains("is-disabled")) {
+        event.preventDefault();
+    }
+});
 prevPageBtn.addEventListener("click", prevPage);
 nextPageBtn.addEventListener("click", nextPage);
 
@@ -756,6 +833,10 @@ document.addEventListener("keydown", (event) => {
             rotateCurrentImage(90);
         } else if (event.key === "R" && !event.ctrlKey && !event.metaKey && !event.altKey) {
             rotateCurrentImage(-90);
+        } else if (event.key === "d" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            if (!downloadImgBtn.classList.contains("is-disabled")) {
+                downloadImgBtn.click();
+            }
         }
     }
 });

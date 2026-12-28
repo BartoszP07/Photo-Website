@@ -7,6 +7,7 @@ const fs = require("fs/promises");
 const cors = require("cors");
 const sharp = require("sharp");
 const multer = require("multer");
+const { ZipArchive } = require("archiver");
 
 // Make express app
 const app = express();
@@ -201,6 +202,99 @@ app.get("/api/get-single-image", async function (request, response) {
     } catch (error) {
         console.error("Single image error:", error);
         response.status(500).send("Couldn't load image");
+    }
+});
+
+// Download a single original full-sized image
+app.get("/api/download-image", requireAuth, async function (request, response) {
+    try {
+        const album = sanitizeAlbumName(request.query.album_name);
+        const idx = Number.parseInt(request.query.img_idx, 10);
+
+        if (!album || !images[album] || Number.isNaN(idx) || idx < 0 || idx >= images[album].length) {
+            return response.status(404).send("Image not found");
+        }
+
+        const filename = images[album][idx].split("/").pop();
+        const filePath = resolveInsideImgs(album, filename);
+        if (!filePath || !isValidExtension(filePath, valid_img_files)) {
+            return response.status(400).send("Invalid image path");
+        }
+
+        await fs.access(filePath);
+        response.setHeader("Cache-Control", "no-store");
+        return response.download(filePath, filename, (err) => {
+            if (err && !response.headersSent) {
+                response.status(500).send("Could not download image");
+            }
+        });
+    } catch (error) {
+        console.error("Download image error:", error);
+        return response.status(404).send("Image not found");
+    }
+});
+
+// Stream an entire album of original full-sized images as a ZIP archive
+app.get("/api/download-album", requireAuth, async function (request, response) {
+    const album = sanitizeAlbumName(request.query.album_name);
+
+    if (!album || !images[album] || images[album].length === 0) {
+        return response.status(404).send("Album not found or empty");
+    }
+
+    const filesToZip = [];
+    for (const imgUrl of images[album]) {
+        const filename = imgUrl.split("/").pop();
+        const filePath = resolveInsideImgs(album, filename);
+        if (filePath && isValidExtension(filePath, valid_img_files)) {
+            filesToZip.push({ filePath, filename });
+        }
+    }
+
+    if (filesToZip.length === 0) {
+        return response.status(404).send("No downloadable images in album");
+    }
+
+    response.setHeader("Cache-Control", "no-store");
+    response.attachment(`${album}.zip`);
+
+    // store: true avoids wasting CPU re-compressing already-compressed JPEGs/PNGs
+    const archive = new ZipArchive({ store: true });
+
+    response.on("close", () => {
+        if (!response.writableEnded) {
+            archive.abort();
+        }
+    });
+
+    archive.on("warning", (err) => {
+        if (err.code !== "ENOENT") {
+            console.error("Album archive warning:", err);
+        }
+    });
+
+    archive.on("error", (err) => {
+        console.error("Album archive error:", err);
+        if (!response.headersSent) {
+            response.status(500).send("Could not create album archive");
+        } else {
+            response.destroy(err);
+        }
+    });
+
+    archive.pipe(response);
+
+    for (const { filePath, filename } of filesToZip) {
+        archive.file(filePath, { name: filename });
+    }
+
+    try {
+        await archive.finalize();
+    } catch (error) {
+        console.error("Album finalize error:", error);
+        if (!response.headersSent) {
+            response.status(500).send("Could not finalize album archive");
+        }
     }
 });
 
