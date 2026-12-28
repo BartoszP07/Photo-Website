@@ -22,6 +22,8 @@ const prevImgBtn = document.getElementById("prev-btn");
 const nextImgBtn = document.getElementById("next-btn");
 const backBtn = document.getElementById("back-btn");
 const deleteBtn = document.getElementById("delete-btn");
+const rotateLeftBtn = document.getElementById("rotate-left-btn");
+const rotateRightBtn = document.getElementById("rotate-right-btn");
 
 // Upload modal elements
 const openUploadBtn = document.getElementById("open-upload-btn");
@@ -60,6 +62,7 @@ let totalImages = 0;
 let currentGlobalIndex = 0;
 let lastFocusedThumb = null;
 let selectedUploadFiles = [];
+let isRotating = false;
 
 function hasExtension(src, extensions) {
     const lower = src.toLowerCase();
@@ -291,9 +294,64 @@ function updateLightboxControls() {
     lightboxCounterEl.textContent = totalImages > 0
         ? `${currentGlobalIndex + 1} / ${totalImages}`
         : "";
-    prevImgBtn.disabled = currentGlobalIndex <= 0;
-    nextImgBtn.disabled = currentGlobalIndex >= totalImages - 1;
-    deleteBtn.disabled = totalImages === 0;
+    prevImgBtn.disabled = isRotating || currentGlobalIndex <= 0;
+    nextImgBtn.disabled = isRotating || currentGlobalIndex >= totalImages - 1;
+    deleteBtn.disabled = isRotating || totalImages === 0;
+    rotateLeftBtn.disabled = isRotating || totalImages === 0;
+    rotateRightBtn.disabled = isRotating || totalImages === 0;
+}
+
+function bustThumbnailCache(globalIdx, version) {
+    const localIdx = globalIdx - page * PAGE_SIZE;
+    if (localIdx < 0 || localIdx >= btnDiv.children.length) return;
+    const img = btnDiv.children[localIdx].querySelector("img");
+    if (!img) return;
+    const baseSrc = img.src.split("?")[0];
+    img.src = `${baseSrc}?v=${version}`;
+}
+
+async function rotateCurrentImage(degrees) {
+    if (isRotating || totalImages === 0 || !currentAlbum) return;
+
+    isRotating = true;
+    updateLightboxControls();
+    bigImg.classList.add("is-loading");
+    lightboxLoader.textContent = "Rotating...";
+    lightboxLoader.hidden = false;
+
+    try {
+        const response = await fetch("/api/rotate-image", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                album_name: currentAlbum,
+                img_idx: currentGlobalIndex,
+                degrees
+            })
+        });
+
+        const data = await response.json().catch(() => ({}));
+
+        if (response.status === 401) {
+            window.location.href = "/";
+            return;
+        }
+
+        if (!response.ok) {
+            throw new Error(data.message || "Could not rotate image.");
+        }
+
+        bustThumbnailCache(currentGlobalIndex, data.version || Date.now());
+        isRotating = false;
+        loadLightboxImage();
+    } catch (error) {
+        console.error("Rotate request failed:", error);
+        isRotating = false;
+        updateLightboxControls();
+        bigImg.classList.remove("is-loading");
+        lightboxLoader.textContent = error.message || "Could not rotate image";
+        lightboxLoader.hidden = false;
+    }
 }
 
 function loadLightboxImage() {
@@ -350,13 +408,13 @@ async function closeLightbox() {
 }
 
 function nextImage() {
-    if (currentGlobalIndex >= totalImages - 1) return;
+    if (isRotating || currentGlobalIndex >= totalImages - 1) return;
     currentGlobalIndex += 1;
     loadLightboxImage();
 }
 
 function previousImage() {
-    if (currentGlobalIndex <= 0) return;
+    if (isRotating || currentGlobalIndex <= 0) return;
     currentGlobalIndex -= 1;
     loadLightboxImage();
 }
@@ -660,6 +718,8 @@ deleteForm.addEventListener("submit", async (event) => {
 prevImgBtn.addEventListener("click", previousImage);
 nextImgBtn.addEventListener("click", nextImage);
 backBtn.addEventListener("click", closeLightbox);
+rotateLeftBtn.addEventListener("click", () => rotateCurrentImage(-90));
+rotateRightBtn.addEventListener("click", () => rotateCurrentImage(90));
 prevPageBtn.addEventListener("click", prevPage);
 nextPageBtn.addEventListener("click", nextPage);
 
@@ -692,6 +752,10 @@ document.addEventListener("keydown", (event) => {
             nextImage();
         } else if (event.key === "ArrowLeft") {
             previousImage();
+        } else if (event.key === "r" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            rotateCurrentImage(90);
+        } else if (event.key === "R" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            rotateCurrentImage(-90);
         }
     }
 });

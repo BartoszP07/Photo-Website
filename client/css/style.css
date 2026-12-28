@@ -388,6 +388,33 @@ h1 {
     flex-shrink: 0;
 }
 
+.lightbox-icon-btn {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-primary);
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    transition: border-color var(--dur-fast) var(--ease-out),
+                background-color var(--dur-fast) var(--ease-out),
+                color var(--dur-fast) var(--ease-out);
+}
+
+.lightbox-icon-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    background-color: var(--bg-raised);
+    color: var(--accent);
+}
+
+.lightbox-icon-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
 .lightbox-delete {
     min-height: 44px;
     padding: 0 var(--space-3);

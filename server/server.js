@@ -34,6 +34,7 @@ app.use(session({
 // Dictionary for all images
 let images = {};
 let albums = [];
+const imageVersions = new Map();
 
 // Specify valid files (lowercase extensions)
 const valid_img_files = [".jpg", ".jpeg", ".png"];
@@ -216,7 +217,9 @@ app.get("/api/get-thumbnails", function (request, response) {
     const chunk = images[album].slice(start_idx, end_idx);
     const thumbnail_urls = chunk.map((img) => {
         const filename = img.split("/").pop();
-        return `/api/thumbnail/${encodeURIComponent(album)}/${encodeURIComponent(filename)}`;
+        const version = imageVersions.get(`${album}/${filename}`);
+        const query = version ? `?v=${version}` : "";
+        return `/api/thumbnail/${encodeURIComponent(album)}/${encodeURIComponent(filename)}${query}`;
     });
     response.status(200).json(thumbnail_urls);
 });
@@ -325,6 +328,68 @@ app.post("/api/upload", requireAuth, function (request, response) {
             );
         }
     });
+});
+
+// Rotate a single image in 90-degree intervals and save it in place
+app.post("/api/rotate-image", requireAuth, async function (request, response) {
+    let tmpPath = null;
+    try {
+        const { album_name, img_idx, degrees } = request.body || {};
+        const parsedDegrees = Number(degrees);
+        const normalizedDegrees = ((parsedDegrees % 360) + 360) % 360;
+
+        if (!Number.isInteger(parsedDegrees) || ![90, 180, 270].includes(normalizedDegrees)) {
+            return response.status(400).json({ message: "Rotation must be a 90-degree interval." });
+        }
+
+        const album = sanitizeAlbumName(album_name);
+        const idx = Number.isInteger(img_idx) ? img_idx : parseInt(img_idx, 10);
+
+        if (!album || !images[album] || Number.isNaN(idx) || idx < 0 || idx >= images[album].length) {
+            return response.status(404).json({ message: "Image not found." });
+        }
+
+        const image_url = images[album][idx];
+        const filename = image_url.split("/").pop();
+        const filePath = resolveInsideImgs(album, filename);
+
+        if (!filePath || !isValidExtension(filePath, valid_img_files)) {
+            return response.status(400).json({ message: "Invalid image path." });
+        }
+
+        const inputBuffer = await fs.readFile(filePath);
+        const ext = path.extname(filePath).toLowerCase();
+        let pipeline = sharp(inputBuffer).rotate(normalizedDegrees);
+
+        if (ext === ".png") {
+            pipeline = pipeline.png();
+        } else {
+            pipeline = pipeline.jpeg({ quality: 92 });
+        }
+
+        const outputBuffer = await pipeline.toBuffer();
+        tmpPath = `${filePath}.${Date.now()}.tmp`;
+        await fs.writeFile(tmpPath, outputBuffer);
+        await fs.rename(tmpPath, filePath);
+        tmpPath = null;
+
+        const version = Date.now();
+        imageVersions.set(`${album}/${filename}`, version);
+
+        return response.status(200).json({
+            rotated: filename,
+            album,
+            degrees: normalizedDegrees,
+            version
+        });
+    } catch (error) {
+        console.error("Rotate image error:", error);
+        return response.status(500).json({ message: "Could not rotate image." });
+    } finally {
+        if (tmpPath) {
+            await fs.unlink(tmpPath).catch(() => {});
+        }
+    }
 });
 
 // Permanently delete a single image (requires explicit "DELETE" confirmation)
