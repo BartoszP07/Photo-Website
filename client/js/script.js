@@ -149,6 +149,79 @@ const selectedIndices = new Set();
 let lastSelectedIndex = null;
 let pendingDeleteIndices = null;
 let isBulkDownloading = false;
+let isSharingMedia = false;
+
+function isIOSDevice() {
+    return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+function getFilenameFromResponse(response, fallback = "photo.jpg") {
+    const header = response.headers.get("content-disposition") || "";
+    const utf8Match = header.match(/filename\*=UTF-8''([^;]+)/i);
+    if (utf8Match) {
+        try {
+            return decodeURIComponent(utf8Match[1]);
+        } catch {}
+    }
+    const asciiMatch = header.match(/filename="([^"]+)"|filename=([^;\s]+)/i);
+    if (asciiMatch) {
+        return (asciiMatch[1] || asciiMatch[2]).trim();
+    }
+    return fallback;
+}
+
+async function handleMediaDownloadClick(event, linkEl) {
+    if (linkEl.classList.contains("is-disabled") || linkEl.classList.contains("is-busy")) {
+        event.preventDefault();
+        return;
+    }
+
+    // Desktop & Android keep native <a download>; iOS opens the native Share Sheet ("Save Image" to Photos)
+    if (!isIOSDevice() || typeof navigator.share !== "function" || typeof navigator.canShare !== "function") {
+        return;
+    }
+
+    event.preventDefault();
+    if (isSharingMedia) return;
+
+    const url = linkEl.href;
+    isSharingMedia = true;
+    linkEl.classList.add("is-busy");
+    linkEl.setAttribute("aria-busy", "true");
+
+    try {
+        const response = await fetch(url);
+        if (response.status === 401 && !IS_SHARE_MODE) {
+            window.location.href = "/";
+            return;
+        }
+        if (!response.ok) {
+            throw new Error(`Status ${response.status}`);
+        }
+
+        const blob = await response.blob();
+        const fallbackName = blob.type && blob.type.startsWith("video/") ? "video.mp4" : "photo.jpg";
+        const filename = getFilenameFromResponse(response, fallbackName);
+        const file = new File([blob], filename, { type: blob.type || "image/jpeg" });
+
+        if (navigator.canShare({ files: [file] })) {
+            await navigator.share({ files: [file] });
+            return;
+        }
+        window.location.href = url;
+    } catch (error) {
+        if (error && error.name === "AbortError") {
+            return;
+        }
+        // Fallback to direct download if Web Share fails (e.g. gesture timeout on slow connection)
+        window.location.href = url;
+    } finally {
+        isSharingMedia = false;
+        linkEl.classList.remove("is-busy");
+        linkEl.removeAttribute("aria-busy");
+    }
+}
 
 function getImageDownloadUrl(album, idx) {
     if (IS_SHARE_MODE) {
@@ -511,6 +584,7 @@ function createThumbnailButton(item, pageLocalIndex) {
     dlLink.setAttribute("aria-label", `Download original ${mediaLabel} ${globalIdx + 1}`);
     dlLink.title = `Download original ${mediaLabel}`;
     dlLink.appendChild(createDownloadIconSvg(16));
+    dlLink.addEventListener("click", (event) => handleMediaDownloadClick(event, dlLink));
     tile.appendChild(dlLink);
 
     return tile;
@@ -2087,11 +2161,7 @@ nextImgBtn.addEventListener("click", nextImage);
 backBtn.addEventListener("click", closeLightbox);
 rotateLeftBtn.addEventListener("click", () => rotateCurrentImage(-90));
 rotateRightBtn.addEventListener("click", () => rotateCurrentImage(90));
-downloadImgBtn.addEventListener("click", (event) => {
-    if (downloadImgBtn.classList.contains("is-disabled")) {
-        event.preventDefault();
-    }
-});
+downloadImgBtn.addEventListener("click", (event) => handleMediaDownloadClick(event, downloadImgBtn));
 prevPageBtn.addEventListener("click", prevPage);
 nextPageBtn.addEventListener("click", nextPage);
 
